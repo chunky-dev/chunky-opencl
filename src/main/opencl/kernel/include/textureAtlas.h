@@ -10,9 +10,13 @@ const sampler_t Atlas_sampler = CLK_NORMALIZED_COORDS_FALSE | CLK_ADDRESS_CLAMP_
 float4 Atlas_read_xy(int x, int y, int location, image2d_array_t atlas) {
     x += ((location >> 22) & 0x1FF) * 16;
     y += ((location >> 13) & 0x1FF) * 16;
-    int d = location & 0x7FFFF;
+    int d = location & 0x1FFF;
 
-    return read_imagef(atlas, Atlas_sampler, (int4) (x, y, d, 0));
+    // The atlas stores the textures in their original non-linear color space (see DefaultTextureExporter). Chunky
+    // converts the RGB components to linear with (c / 255)^2.2. The alpha component is linear.
+    float4 color = read_imagef(atlas, Atlas_sampler, (int4) (x, y, d, 0));
+    color.xyz = pow(color.xyz, 2.2f);
+    return color;
 }
 
 float4 Atlas_read_uv(float u, float v, int location, int size, image2d_array_t atlas) {
