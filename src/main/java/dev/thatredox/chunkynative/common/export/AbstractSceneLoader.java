@@ -4,12 +4,14 @@ import dev.thatredox.chunkynative.common.export.models.PackedAabbModel;
 import dev.thatredox.chunkynative.common.export.models.PackedBvhNode;
 import dev.thatredox.chunkynative.common.export.models.PackedQuadModel;
 import dev.thatredox.chunkynative.common.export.models.PackedTriangleModel;
+import dev.thatredox.chunkynative.common.export.primitives.PackedBiomes;
 import dev.thatredox.chunkynative.common.export.primitives.PackedBlock;
 import dev.thatredox.chunkynative.common.export.primitives.PackedMaterial;
 import dev.thatredox.chunkynative.common.export.primitives.PackedSun;
 import dev.thatredox.chunkynative.common.export.texture.AbstractTextureLoader;
 import dev.thatredox.chunkynative.util.Reflection;
 import se.llbit.chunky.renderer.ResetReason;
+import se.llbit.chunky.block.Block;
 import se.llbit.chunky.renderer.scene.Scene;
 import se.llbit.chunky.renderer.scene.SceneEntities;
 import se.llbit.chunky.renderer.scene.sky.Sun;
@@ -22,12 +24,18 @@ import se.llbit.math.primitive.TexturedTriangle;
 
 import java.lang.ref.WeakReference;
 import java.util.Arrays;
+import java.util.List;
 
 public abstract class AbstractSceneLoader {
     protected int modCount = 0;
     protected WeakReference<BVH> prevWorldBvh = new WeakReference<>(null, null);
     protected WeakReference<BVH> prevActorBvh = new WeakReference<>(null, null);
     protected WeakReference<Octree.OctreeImplementation> prevOctree = new WeakReference<>(null, null);
+    protected WeakReference<Octree.OctreeImplementation> prevWaterOctree = new WeakReference<>(null, null);
+    /** Maps the blocks in Chunky's block palette to pointers into the packed block palette. */
+    protected int[] blockMapping = null;
+    /** The block that rays that start under water are in. */
+    protected int waterBlock = 0;
 
     protected AbstractTextureLoader texturePalette = null;
     protected ResourcePalette<PackedBlock> blockPalette = null;
@@ -38,6 +46,8 @@ public abstract class AbstractSceneLoader {
     protected int[] worldBvh = null;
     protected int[] actorBvh = null;
     protected PackedSun packedSun = null;
+    protected int[] packedBiomes = null;
+    protected PackedBiomes.Signature biomeSignature = null;
 
     public boolean ensureLoad(Scene scene) {
         return this.ensureLoad(scene, false);
@@ -47,7 +57,8 @@ public abstract class AbstractSceneLoader {
         if (force ||
                 this.texturePalette == null || this.blockPalette == null || this.materialPalette == null ||
                 this.aabbPalette == null || this.quadPalette == null || this.trigPalette == null ||
-                this.prevOctree.get() != scene.getWorldOctree().getImplementation()) {
+                this.prevOctree.get() != scene.getWorldOctree().getImplementation() ||
+                this.prevWaterOctree.get() != scene.getWaterOctree().getImplementation()) {
             this.modCount = -1;
             return this.load(0, ResetReason.SCENE_LOADED, scene);
         }
@@ -106,15 +117,23 @@ public abstract class AbstractSceneLoader {
             texturePalette.build();
         }
 
-        int[] blockMapping = null;
+        int[] blockMapping = this.blockMapping;
         int[] packedWorldBvh;
         int[] packedActorBvh;
 
         if (needTextureLoad) {
-            blockMapping = scene.getPalette().getPalette().stream()
-                    .mapToInt(block ->
-                            blockPalette.put(new PackedBlock(block, texturePalette, materialPalette, aabbPalette, quadPalette)))
-                    .toArray();
+            List<Block> blocks = scene.getPalette().getPalette();
+            int[] mediumClasses = PackedBlock.mediumClasses(blocks);
+            blockMapping = new int[blocks.size()];
+            for (int i = 0; i < blockMapping.length; i++) {
+                blockMapping[i] = blockPalette.put(new PackedBlock(
+                        blocks.get(i), mediumClasses[i], texturePalette, materialPalette, aabbPalette, quadPalette));
+            }
+            // The block of the water plane and of the water that rays start in. This is the water block of the scene's
+            // palette (what Chunky's PreviewRayTracer uses for the plane), not Water.INSTANCE: the palette's block has
+            // the default material properties (specular 0.255) and the material overrides of the scene.
+            int newWaterBlock = blockPalette.put(new PackedBlock(
+                    scene.getPalette().water, PackedBlock.MEDIUM_CLASS_WATER, texturePalette, materialPalette, aabbPalette, quadPalette));
             if (worldBvh != BVH.EMPTY) {
                 packedWorldBvh = loadBvh((BinaryBVH) worldBvh, texturePalette, materialPalette, trigPalette);
             } else {
@@ -142,20 +161,42 @@ public abstract class AbstractSceneLoader {
             this.trigPalette = trigPalette;
             this.worldBvh = packedWorldBvh;
             this.actorBvh = packedActorBvh;
+            this.blockMapping = blockMapping;
+            this.waterBlock = newWaterBlock;
         }
 
-        // Need to reload octree
+        // Need to reload the octrees
         Octree.OctreeImplementation impl = scene.getWorldOctree().getImplementation();
         if (resetReason == ResetReason.SCENE_LOADED || prevOctree.get() != impl) {
             prevOctree = new WeakReference<>(impl, null);
             if (impl instanceof PackedOctree) {
                 assert blockMapping != null;
-                if (!loadOctree(((PackedOctree) impl).treeData, impl.getDepth(), blockMapping, blockPalette))
+                if (!loadOctree(((PackedOctree) impl).treeData, impl.getDepth(), blockMapping, blockPalette, false))
                     return false;
             } else {
                 Log.error("Octree implementation must be PACKED");
                 return false;
             }
+        }
+        Octree.OctreeImplementation waterImpl = scene.getWaterOctree().getImplementation();
+        if (resetReason == ResetReason.SCENE_LOADED || prevWaterOctree.get() != waterImpl) {
+            prevWaterOctree = new WeakReference<>(waterImpl, null);
+            if (waterImpl instanceof PackedOctree) {
+                assert blockMapping != null;
+                if (!loadOctree(((PackedOctree) waterImpl).treeData, waterImpl.getDepth(), blockMapping, blockPalette, true))
+                    return false;
+            } else {
+                Log.error("Octree implementation must be PACKED");
+                return false;
+            }
+        }
+
+        // Biome colors only depend on the chunks that are loaded and on a setting, so they are not reloaded unless
+        // those changed.
+        PackedBiomes.Signature newBiomeSignature = PackedBiomes.signature(scene);
+        if (packedBiomes == null || !newBiomeSignature.equals(biomeSignature)) {
+            packedBiomes = PackedBiomes.pack(scene);
+            biomeSignature = newBiomeSignature;
         }
 
         return true;
@@ -169,10 +210,17 @@ public abstract class AbstractSceneLoader {
         });
     }
 
+    /** The size of the stack that the kernels use to traverse a BVH (BVH_STACK_SIZE in bvh.h). */
+    private static final int BVH_STACK_SIZE = 64;
+
     protected static int[] loadBvh(BinaryBVH bvh,
                                   AbstractTextureLoader texturePalette,
                                   ResourcePalette<PackedMaterial> materialPalette,
                                   ResourcePalette<PackedTriangleModel> trigPalette) {
+        if (bvh.depth > BVH_STACK_SIZE) {
+            Log.warn("A BVH is " + bvh.depth + " levels deep, but the OpenCL renderer can only traverse "
+                    + BVH_STACK_SIZE + ". Some entities may not be rendered.");
+        }
         int[] out = new int[bvh.packed.length];
         for (int i = 0; i < out.length; i += 7) {
             PackedBvhNode node = new PackedBvhNode(bvh.packed, i, bvh.packedPrimitives, texturePalette, materialPalette, trigPalette);
@@ -181,7 +229,10 @@ public abstract class AbstractSceneLoader {
         return out;
     }
 
-    protected abstract boolean loadOctree(int[] octree, int depth, int[] blockMapping, ResourcePalette<PackedBlock> blockPalette);
+    /**
+     * @param water True to load the octree that contains the water, false for the octree with the other blocks.
+     */
+    protected abstract boolean loadOctree(int[] octree, int depth, int[] blockMapping, ResourcePalette<PackedBlock> blockPalette, boolean water);
 
     protected abstract AbstractTextureLoader createTextureLoader();
     protected abstract ResourcePalette<PackedBlock> createBlockPalette();

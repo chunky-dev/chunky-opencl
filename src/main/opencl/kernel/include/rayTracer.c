@@ -7,6 +7,8 @@
 #include "camera.h"
 #include "bvh.h"
 #include "sky.h"
+#include "settings.h"
+#include "pathTracer.h"
 
 Ray ray_to_camera(
         const __global int* projectorType,
@@ -64,6 +66,8 @@ __kernel void render(
 
     __global const int* octreeDepth,
     __global const int* octreeData,
+    __global const int* waterOctreeDepth,
+    __global const int* waterOctreeData,
 
     __global const int* bPalette,
     __global const int* quadModels,
@@ -77,63 +81,43 @@ __kernel void render(
     __global const int* matPalette,
 
     image2d_t skyTexture,
-    __global const float* skyIntensity,
+    image2d_t skyApparentTexture,
     __global const int* sunData,
+    __global const int* settingsData,
+    __global const int* biomeData,
 
     __global const int* randomSeed,
     __global const int* bufferSpp,
     __global const int* canvasConfig,
-    __global const int* rayDepth,
     __global float* res
-
 ) {
     int gid = get_global_id(0);
 
     Scene scene;
     scene.materialPalette = MaterialPalette_new(matPalette);
     scene.octree = Octree_create(octreeData, *octreeDepth);
+    scene.waterOctree = Octree_create(waterOctreeData, *waterOctreeDepth);
+    scene.biomeData = biomeData;
     scene.worldBvh = Bvh_new(worldBvhData, bvhTrigs, &scene.materialPalette);
     scene.actorBvh = Bvh_new(actorBvhData, bvhTrigs, &scene.materialPalette);
     scene.blockPalette = BlockPalette_new(bPalette, quadModels, aabbModels, &scene.materialPalette);
-    scene.drawDepth = 256;
+    scene.drawDepth = 1024;
 
     Sun sun = Sun_new(sunData);
+    Settings settings = Settings_new(settingsData);
+    scene.settings = settings;
+    scene.blockPalette.animationTime = settings.animationTime;
 
-    unsigned int randomState = *randomSeed + gid;
+    unsigned int randomState = Random_seed(*randomSeed, gid);
     Random random = &randomState;
     Random_nextState(random);
     Ray ray = ray_to_camera(projectorType, cameraSettings, canvasConfig, gid, random);
 
-    ray.material = 0;
+    // Rays that start under water start in the water block.
+    ray.material = Scene_isInWater(scene, ray.origin) ? settings.waterBlock : 0;
     ray.flags = 0;
 
-    float3 color = (float3) (0.0);
-    float3 throughput = (float3) (1.0);
-
-    for (int depth = 0; depth < *rayDepth; depth++) {
-        IntersectionRecord record = IntersectionRecord_new();
-        MaterialSample sample;
-        Material material;
-
-        if (closestIntersect(scene, textureAtlas, ray, &record, &sample, &material)) {
-            MaterialPdfSample pdfSample = Material_samplePdf(material, record, sample, ray, random);
-            throughput *= pdfSample.spectrum;
-            color += pdfSample.spectrum * sample.emittance * 13.0f * throughput;
-
-            ray.origin = ray.origin + ray.direction * (record.distance - OFFSET);
-            ray.direction = pdfSample.direction;
-            ray.origin += ray.direction * OFFSET;
-
-            if (!pdfSample.specular) {
-                ray.flags |= RAY_INDIRECT;
-            }
-        } else {
-            intersectSky(skyTexture, *skyIntensity, sun, textureAtlas, ray, &sample);
-            throughput *= sample.color.xyz;
-            color += sample.emittance * throughput;
-            break;
-        }
-    }
+    float3 color = PathTracer_trace(scene, textureAtlas, skyTexture, skyApparentTexture, sun, settings, ray, random);
 
     int spp = *bufferSpp;
     float3 bufferColor = vload3(gid, res);
@@ -141,12 +125,31 @@ __kernel void render(
     vstore3(bufferColor, gid, res);
 }
 
+// The shading of the preview (Sun.flatShading): the light comes from the sun, and nothing is darker than the ambient
+// light. The brightness of the sun is fixed (Sun.previewEmittance), whatever its intensity is in the scene.
+#define PREVIEW_AMBIENT 0.3f
+#define PREVIEW_EMITTANCE 1.6338118f  // pow(Sun.DEFAULT_INTENSITY, Scene.DEFAULT_GAMMA) = pow(1.25, 2.2)
+float PreviewShading_factor(Sun sun, float3 normal) {
+    return PREVIEW_EMITTANCE * fmax(PREVIEW_AMBIENT, dot(normal, sun.sw));
+}
+
+// The chunk pattern on the bottom of the world: the lines are 0.5 blocks wide, in the middle of the chunk borders.
+#define PREVIEW_LINE_WIDTH 0.5f
+#define PREVIEW_LINE_POSITION 7.75f
+
+// Flags in previewData[1]. Must match OpenClPreviewRenderer.java.
+#define PREVIEW_MAX_SKIPS 64
+#define PREVIEW_SUBMERGED 1
+#define PREVIEW_HAVE_TARGET 2
+
 __kernel void preview(
     __global const int* projectorType,
     __global const float* cameraSettings,
 
     __global const int* octreeDepth,
     __global const int* octreeData,
+    __global const int* waterOctreeDepth,
+    __global const int* waterOctreeData,
 
     __global const int* bPalette,
     __global const int* quadModels,
@@ -160,10 +163,13 @@ __kernel void preview(
     __global const int* matPalette,
 
     image2d_t skyTexture,
-    __global const float* skyIntensity,
+    image2d_t skyApparentTexture,
     __global const int* sunData,
+    __global const int* settingsData,
+    __global const int* biomeData,
 
     __global const int* canvasConfig,
+    __global const int* previewData,
     __global int* res
 ) {
     int gid = get_global_id(0);
@@ -181,14 +187,19 @@ __kernel void preview(
     Scene scene;
     scene.materialPalette = MaterialPalette_new(matPalette);
     scene.octree = Octree_create(octreeData, *octreeDepth);
+    scene.waterOctree = Octree_create(waterOctreeData, *waterOctreeDepth);
+    scene.biomeData = biomeData;
     scene.worldBvh = Bvh_new(worldBvhData, bvhTrigs, &scene.materialPalette);
     scene.actorBvh = Bvh_new(actorBvhData, bvhTrigs, &scene.materialPalette);
     scene.blockPalette = BlockPalette_new(bPalette, quadModels, aabbModels, &scene.materialPalette);
-    scene.drawDepth = 256;
+    scene.drawDepth = 1024;
 
     Sun sun = Sun_new(sunData);
+    Settings settings = Settings_new(settingsData);
+    scene.settings = settings;
+    scene.blockPalette.animationTime = settings.animationTime;
 
-    unsigned int randomState = 0;
+    unsigned int randomState = Random_seed(0, gid);
     Random random = &randomState;
     Random_nextState(random);
 
@@ -198,20 +209,69 @@ __kernel void preview(
     MaterialSample sample;
     Material material;
 
-    ray.material = 0;
+    ray.material = Scene_isInWater(scene, ray.origin) ? settings.waterBlock : 0;
     ray.flags = RAY_PREVIEW;
 
+    // PreviewRayTracer: the ray stops at the first surface that enters something that is not air, with a color that is
+    // not fully transparent. It goes through everything else, including the water surface seen from below.
+    bool hit = false;
+    for (int i = 0; i < PREVIEW_MAX_SKIPS; i++) {
+        hit = closestIntersect(scene, textureAtlas, ray, &record, &sample, &material);
+        if (!hit) {
+            break;
+        }
+        bool entersAir = ray.material != 0 && record.block != ray.material &&
+                BlockPalette_isAir(scene.blockPalette, record.block);
+        if (!entersAir && sample.color.w > 0) {
+            break;
+        }
+        ray.origin += ray.direction * (record.distance + OFFSET);
+        ray.material = record.block;
+        record = IntersectionRecord_new();
+        hit = false;
+    }
+
     float3 color;
-    if (closestIntersect(scene, textureAtlas, ray, &record, &sample, &material)) {
-        float shading = dot(record.normal, (float3) (0.25, 0.866, 0.433));
-        shading = fmax(0.3f, shading);
-        color = sample.color.xyz * shading;
+    if (hit) {
+        color = sample.color.xyz * PreviewShading_factor(sun, record.geomNormal);
+
+        // Highlight the block that the camera targets.
+        if (previewData[1] & PREVIEW_HAVE_TARGET) {
+            float3 hitPosition = ray.origin + ray.direction * (record.distance + OFFSET);
+            int3 block = intFloorFloat3(hitPosition);
+            if (block.x == previewData[2] && block.y == previewData[3] && block.z == previewData[4]) {
+                color = (float3) (1) - color;
+            }
+        }
     } else {
-        intersectSky(skyTexture, *skyIntensity, sun, textureAtlas, ray, &sample);
-        color = sample.color.xyz;
+        float t = (as_float(previewData[0]) - ray.origin.y) / ray.direction.y;
+        if (ray.direction.y < 0 && t > 0) {
+            // The chunk pattern on the bottom of the world (PreviewRayTracer.mapIntersection).
+            float3 position = ray.origin + ray.direction * (t + OFFSET);
+            bool submerged = (previewData[1] & PREVIEW_SUBMERGED) != 0;
+            float xm = fmod(fmod(position.x, 16.0f) + 8.0f, 16.0f);
+            float zm = fmod(fmod(position.z, 16.0f) + 8.0f, 16.0f);
+            bool fill = (xm < PREVIEW_LINE_POSITION || xm > PREVIEW_LINE_POSITION + PREVIEW_LINE_WIDTH) &&
+                        (zm < PREVIEW_LINE_POSITION || zm > PREVIEW_LINE_POSITION + PREVIEW_LINE_WIDTH);
+            if (fill) {
+                color = submerged ? (float3) (0.6f, 0.6f, 0.8f) : (float3) (0.8f, 0.8f, 0.8f);
+            } else {
+                color = submerged ? (float3) (0.05f, 0.05f, 0.25f) : (float3) (0.25f, 0.25f, 0.25f);
+            }
+            if (AABB_inside(scene.octree.bounds, position)) {
+                color *= 0.75f;
+            }
+            color *= PreviewShading_factor(sun, (float3) (0, 1, 0));
+        } else {
+            color = Sky_lookup(skyApparentTexture, ray.direction);
+            float3 sunColor;
+            if (Sun_intersect(sun, textureAtlas, ray.direction, &sunColor)) {
+                color += sunColor;
+            }
+        }
     }
 
     color = sqrt(color);
-    int3 rgb = intFloorFloat3(clamp(color * 255.0f, 0.0f, 255.0f));
+    int3 rgb = intFloorFloat3(clamp(color * 255.0f + 0.5f, 0.0f, 255.0f));
     res[gid] = 0xFF000000 | (rgb.x << 16) | (rgb.y << 8) | rgb.z;
 }

@@ -1,5 +1,6 @@
 package dev.thatredox.chunkynative.opencl.renderer;
 
+import dev.thatredox.chunkynative.common.export.primitives.PackedSettings;
 import dev.thatredox.chunkynative.opencl.context.ContextManager;
 import dev.thatredox.chunkynative.opencl.renderer.ClSceneLoader;
 import dev.thatredox.chunkynative.opencl.renderer.scene.*;
@@ -10,8 +11,10 @@ import se.llbit.chunky.renderer.DefaultRenderManager;
 import se.llbit.chunky.renderer.Renderer;
 import se.llbit.chunky.renderer.ResetReason;
 import se.llbit.chunky.renderer.scene.Scene;
-import se.llbit.util.Mutable;
+import se.llbit.log.Log;
+import se.llbit.math.Ray;
 
+import java.lang.reflect.Field;
 import java.util.function.BooleanSupplier;
 
 import static org.jocl.CL.*;
@@ -63,38 +66,23 @@ public class OpenClPreviewRenderer implements Renderer {
                 scene.canvasConfig.getCropX(), scene.canvasConfig.getCropY()
         }, context.context);
 
+        ClIntBuffer clSettings = new ClIntBuffer(new PackedSettings(scene, sceneLoader.getWaterBlock()), context.context);
+        ClIntBuffer clPreviewData = new ClIntBuffer(previewData(scene), context.context);
+
         try (ClCamera ignored1 = camera;
              ClMemory ignored2 = buffer;
-             ClIntBuffer ignored3 = clCanvasConfig) {
+             ClIntBuffer ignored3 = clCanvasConfig;
+             ClIntBuffer ignored4 = clSettings;
+             ClIntBuffer ignored5 = clPreviewData) {
 
             // Generate the camera rays
             camera.generate(null, false);
 
             renderEvent[0] = new cl_event();
 
-            int argIndex = 0;
-            clSetKernelArg(kernel, argIndex++, Sizeof.cl_mem, Pointer.to(camera.projectorType.get()));
-            clSetKernelArg(kernel, argIndex++, Sizeof.cl_mem, Pointer.to(camera.cameraSettings.get()));
-
-            clSetKernelArg(kernel, argIndex++, Sizeof.cl_mem, Pointer.to(sceneLoader.getOctreeDepth().get()));
-            clSetKernelArg(kernel, argIndex++, Sizeof.cl_mem, Pointer.to(sceneLoader.getOctreeData().get()));
-
-            clSetKernelArg(kernel, argIndex++, Sizeof.cl_mem, Pointer.to(sceneLoader.getBlockPalette().get()));
-            clSetKernelArg(kernel, argIndex++, Sizeof.cl_mem, Pointer.to(sceneLoader.getQuadPalette().get()));
-            clSetKernelArg(kernel, argIndex++, Sizeof.cl_mem, Pointer.to(sceneLoader.getAabbPalette().get()));
-
-            clSetKernelArg(kernel, argIndex++, Sizeof.cl_mem, Pointer.to(sceneLoader.getWorldBvh().get()));
-            clSetKernelArg(kernel, argIndex++, Sizeof.cl_mem, Pointer.to(sceneLoader.getActorBvh().get()));
-            clSetKernelArg(kernel, argIndex++, Sizeof.cl_mem, Pointer.to(sceneLoader.getTrigPalette().get()));
-
-            clSetKernelArg(kernel, argIndex++, Sizeof.cl_mem, Pointer.to(sceneLoader.getTexturePalette().getAtlas()));
-            clSetKernelArg(kernel, argIndex++, Sizeof.cl_mem, Pointer.to(sceneLoader.getMaterialPalette().get()));
-
-            clSetKernelArg(kernel, argIndex++, Sizeof.cl_mem, Pointer.to(sceneLoader.getSky().skyTexture.get()));
-            clSetKernelArg(kernel, argIndex++, Sizeof.cl_mem, Pointer.to(sceneLoader.getSky().skyIntensity.get()));
-            clSetKernelArg(kernel, argIndex++, Sizeof.cl_mem, Pointer.to(sceneLoader.getSun().get()));
-
+            int argIndex = SceneKernelArgs.set(kernel, sceneLoader, camera, clSettings);
             clSetKernelArg(kernel, argIndex++, Sizeof.cl_mem, Pointer.to(clCanvasConfig.get()));
+            clSetKernelArg(kernel, argIndex++, Sizeof.cl_mem, Pointer.to(clPreviewData.get()));
             clSetKernelArg(kernel, argIndex++, Sizeof.cl_mem, Pointer.to(buffer.get()));
             clEnqueueNDRangeKernel(context.context.queue, kernel, 1, null,
                     new long[]{imageData.length}, null, 0, null,
@@ -110,6 +98,44 @@ public class OpenClPreviewRenderer implements Renderer {
 
         clReleaseKernel(kernel);
         clReleaseEvent(renderEvent[0]);
+    }
+
+    private static final int PREVIEW_SUBMERGED = 1;
+    private static final int PREVIEW_HAVE_TARGET = 2;
+
+    /**
+     * The data that the preview needs in addition to the scene (see the preview kernel):
+     * 0: The height of the bottom of the world, where the chunk pattern is drawn (float)
+     * 1: Flags: 1 if the pattern is drawn as if it is under water, 2 if the camera targets a block
+     * 2, 3, 4: The position of the block that the camera targets, which is highlighted.
+     */
+    private static int[] previewData(Scene scene) {
+        int flags = 0;
+        if (scene.isWaterPlaneEnabled()) {
+            flags |= PREVIEW_SUBMERGED;
+        }
+        Ray target = new Ray();
+        int tx = 0, ty = 0, tz = 0;
+        if (scene.traceTarget(target)) {
+            flags |= PREVIEW_HAVE_TARGET;
+            tx = (int) Math.floor(target.o.x + target.d.x * Ray.OFFSET);
+            ty = (int) Math.floor(target.o.y + target.d.y * Ray.OFFSET);
+            tz = (int) Math.floor(target.o.z + target.d.z * Ray.OFFSET);
+        }
+        float floor = (float) (yMin(scene) - scene.getOrigin().y);
+        return new int[] {Float.floatToIntBits(floor), flags, tx, ty, tz};
+    }
+
+    /** The lowest block of the loaded world (Scene.yMin, which has no getter). */
+    private static int yMin(Scene scene) {
+        try {
+            Field field = Scene.class.getDeclaredField("yMin");
+            field.setAccessible(true);
+            return field.getInt(scene);
+        } catch (NoSuchFieldException | IllegalAccessException e) {
+            Log.error(e);
+            return 0;
+        }
     }
 
     @Override

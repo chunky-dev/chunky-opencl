@@ -26,11 +26,14 @@ public class ClSceneLoader extends AbstractSceneLoader {
     protected final FunctionCache<int[], ClIntBuffer> clWorldBvh;
     protected final FunctionCache<int[], ClIntBuffer> clActorBvh;
     protected final FunctionCache<PackedSun, ClIntBuffer> clPackedSun;
+    protected final FunctionCache<int[], ClIntBuffer> clBiomes;
     protected ClSky clSky = null;
     protected SkyState skyState = null;
 
     protected ClIntBuffer octreeData = null;
     protected ClIntBuffer octreeDepth = null;
+    protected ClIntBuffer waterOctreeData = null;
+    protected ClIntBuffer waterOctreeDepth = null;
     private final ClContext context;
 
     public ClSceneLoader(ClContext context) {
@@ -38,6 +41,7 @@ public class ClSceneLoader extends AbstractSceneLoader {
         this.clWorldBvh = new FunctionCache<>(i -> new ClIntBuffer(i, context), ClIntBuffer::close, null);
         this.clActorBvh = new FunctionCache<>(i -> new ClIntBuffer(i, context), ClIntBuffer::close, null);
         this.clPackedSun = new FunctionCache<>(i -> new ClIntBuffer(i, context), ClIntBuffer::close, null);
+        this.clBiomes = new FunctionCache<>(i -> new ClIntBuffer(i, context), ClIntBuffer::close, null);
     }
 
     @Override
@@ -61,16 +65,23 @@ public class ClSceneLoader extends AbstractSceneLoader {
     }
 
     @Override
-    protected boolean loadOctree(int[] octree, int depth, int[] blockMapping, ResourcePalette<PackedBlock> blockPalette) {
-        if (octreeData != null) octreeData.close();
-        if (octreeDepth != null) octreeDepth.close();
-
+    protected boolean loadOctree(int[] octree, int depth, int[] blockMapping, ResourcePalette<PackedBlock> blockPalette, boolean water) {
         int[] mappedOctree = Arrays.stream(octree)
                 .map(i -> i > 0 || -i >= blockMapping.length ? i : -blockMapping[-i])
                 .toArray();
-        octreeData = new ClIntBuffer(mappedOctree, context);
-        octreeDepth = new ClIntBuffer(depth, context);
-
+        ClIntBuffer data = new ClIntBuffer(mappedOctree, context);
+        ClIntBuffer depthBuffer = new ClIntBuffer(depth, context);
+        if (water) {
+            if (waterOctreeData != null) waterOctreeData.close();
+            if (waterOctreeDepth != null) waterOctreeDepth.close();
+            waterOctreeData = data;
+            waterOctreeDepth = depthBuffer;
+        } else {
+            if (octreeData != null) octreeData.close();
+            if (octreeDepth != null) octreeDepth.close();
+            octreeData = data;
+            octreeDepth = depthBuffer;
+        }
         return true;
     }
 
@@ -114,6 +125,23 @@ public class ClSceneLoader extends AbstractSceneLoader {
         return octreeDepth;
     }
 
+    public ClIntBuffer getWaterOctreeData() {
+        assert waterOctreeData != null;
+        return waterOctreeData;
+    }
+
+    public ClIntBuffer getWaterOctreeDepth() {
+        assert waterOctreeDepth != null;
+        return waterOctreeDepth;
+    }
+
+    /**
+     * @return The block that rays that start under water are in.
+     */
+    public int getWaterBlock() {
+        return waterBlock;
+    }
+
     public ClTextureLoader getTexturePalette() {
         assert texturePalette instanceof ClTextureLoader;
         return (ClTextureLoader) texturePalette;
@@ -155,6 +183,11 @@ public class ClSceneLoader extends AbstractSceneLoader {
     public ClSky getSky() {
         assert clSky != null;
         return clSky;
+    }
+
+    public ClIntBuffer getBiomes() {
+        assert packedBiomes != null;
+        return clBiomes.apply(packedBiomes);
     }
 
     public ClIntBuffer getSun() {
