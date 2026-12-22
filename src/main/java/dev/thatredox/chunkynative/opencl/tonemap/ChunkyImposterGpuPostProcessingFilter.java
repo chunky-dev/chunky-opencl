@@ -11,8 +11,7 @@ public class ChunkyImposterGpuPostProcessingFilter extends SimpleGpuPostProcessi
     public enum Filter {
         GAMMA(0),
         TONEMAP1(1),
-        ACES(2),
-        HABLE(3);
+        ACES(2);
 
         public final int id;
         Filter(int id) {

@@ -36,12 +36,6 @@ __kernel void filter(
             color = clamp(color, (float3)(0), (float3)(1));
             color = pow(color, 1.0 / 2.2);
             break;
-        case 3:
-            // HABLE
-            color *= 16;
-            color = ((color * (0.15f * color + 0.10f * 0.50f) + 0.20f * 0.02f) / (color * (0.15f * color + 0.50f) + 0.20f * 0.30f)) - 0.02f / 0.30f;
-            color /= (((11.2f * (0.15f * 11.2f + 0.10f * 0.50f) + 0.20f * 0.02f) / (11.2f * (0.15f * 11.2f + 0.50f) + 0.20f * 0.30f)) - 0.02f / 0.30f);
-            break;
     }
 
     float4 pixel;
@@ -95,7 +89,46 @@ __kernel void ue4_filter(
         ue4_filter_process_component(color.z, saturation, slope, toe, shoulder, blackClip, whiteClip, ta, sa)
     );
     color = clamp(color, 0.0f, 1.0f);
-    color = pow(color, 1.0 / 2.0);
+    color = pow(color, 1.0 / 2.2);
+
+    float4 pixel;
+    pixel.xyz = color;
+    pixel.w = 1;
+    res[gid] = color_to_argb(pixel);
+}
+
+
+// Hable (Uncharted 2) tone mapping, with the parameters of the filter in Chunky: the curve is
+// ((x (A x + C B) + D E) / (x (A x + B) + D F)) - E / F, scaled so that the white point maps to 1.
+__kernel void hable_filter(
+        const int width,
+        const int height,
+        const float exposure,
+        __global const imposter_double* input,
+        __global unsigned int* res,
+
+        const float hA,
+        const float hB,
+        const float hC,
+        const float hD,
+        const float hE,
+        const float hF,
+        const float whiteScale
+) {
+    int gid = get_global_id(0);
+    int offset = gid * 3;
+
+    float color_float[3];
+    for (int i = 0; i < 3; i++) {
+        color_float[i] = idouble_to_float(input[offset + i]);
+    }
+    float3 color = vload3(0, color_float);
+    color *= exposure;
+
+    color *= 2;  // exposure bias
+    color = ((color * (hA * color + hC * hB) + hD * hE) / (color * (hA * color + hB) + hD * hF)) - hE / hF;
+    color *= whiteScale;
+    color = pow(color, 1.0 / 2.2);
 
     float4 pixel;
     pixel.xyz = color;
