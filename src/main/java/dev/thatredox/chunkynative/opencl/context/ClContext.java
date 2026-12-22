@@ -1,6 +1,5 @@
 package dev.thatredox.chunkynative.opencl.context;
 
-import jdk.jpackage.internal.Log;
 import org.jocl.*;
 
 import java.util.Arrays;
@@ -35,7 +34,7 @@ public class ClContext {
 
         // Check if version is behind
         if (version[0] <= 1 && version[1] < 2) {
-            Log.error("OpenCL 1.2+ required.");
+            se.llbit.log.Log.error("OpenCL 1.2+ required.");
         }
     }
 
@@ -84,9 +83,16 @@ public class ClContext {
         cl_program[] includePrograms = new cl_program[includeNames.length];
         Arrays.setAll(includePrograms, i -> headerFiles.get(includeNames[i]));
 
+        // The compile call is checked manually so that the build log can be reported. Errors from every other OpenCL
+        // call must still throw, so exceptions are only disabled for this call.
         CL.setExceptionsEnabled(false);
-        int code = clCompileProgram(kernelProgram, 1, deviceArray, "-cl-std=CL1.2 -Werror",
-                includePrograms.length, includePrograms, includeNames, null, null);
+        int code;
+        try {
+            code = clCompileProgram(kernelProgram, 1, deviceArray, "-cl-std=CL1.2 -Werror",
+                    includePrograms.length, includePrograms, includeNames, null, null);
+        } finally {
+            CL.setExceptionsEnabled(true);
+        }
         if (code != CL_SUCCESS) {
             String error;
             switch (code) {
@@ -121,7 +127,6 @@ public class ClContext {
                     error = "Code " + code;
                     break;
             }
-            CL.setExceptionsEnabled(true);
             se.llbit.log.Log.error("Failed to build CL program: " + error);
 
             long[] size = new long[1];
