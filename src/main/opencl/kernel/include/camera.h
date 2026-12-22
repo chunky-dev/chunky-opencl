@@ -17,9 +17,11 @@ Ray Camera_pinHole(float x, float y, Random random, __global const float* projec
     float aperature = projectorSettings[0];
     float subjectDistance = projectorSettings[1];
     float fovTan = projectorSettings[2];
+    float shiftX = projectorSettings[3];
+    float shiftY = projectorSettings[4];
 
     ray.origin = (float3) (0, 0, 0);
-    ray.direction = (float3) (fovTan * x, fovTan * y, 1.0);
+    ray.direction = (float3) (fovTan * (x + shiftX), fovTan * (y - shiftY), 1.0);
 
     if (aperature > 0) {
         ray.direction *= subjectDistance / ray.direction.z;
