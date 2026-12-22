@@ -28,9 +28,11 @@ changes, the plugin has to be compared with it again.
 ## Installation
 
 ### Note: This requires the `2.5.0` snapshots (see [Parity target](#parity-target)).
-No prebuilt release of this version exists yet, so build the plugin yourself (see [Development](#development)). In the
-Chunky Launcher, expand `Advanced Settings` and click on `Manage plugins`. In the `Plugin Manager` window click on `Add`
-and select `build/libs/chunky-opencl.jar`. Click on `Save` and start Chunky as usual.
+Download the jar of the [latest release](https://github.com/ads103/chunky-opencl-parity/releases) (it is marked as a
+pre-release), or build the plugin yourself (see [Development](#development)). In the Chunky Launcher, expand
+`Advanced Settings` and click on `Manage plugins`. In the `Plugin Manager` window click on `Add` and select the jar
+(`chunky-opencl-0.4.0.jar` from the release, or `build/libs/chunky-opencl.jar` if you built it). Click on `Save` and
+start Chunky as usual.
 
 ![image](https://user-images.githubusercontent.com/42661490/116319916-28ef2580-a76c-11eb-9f93-86d444a349fd.png)
 
