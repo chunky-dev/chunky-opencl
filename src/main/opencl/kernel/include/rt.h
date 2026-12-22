@@ -3,22 +3,32 @@
 
 #include "../opencl.h"
 
-#define RAY_INDIRECT 0b01
+#define RAY_HIDE_LIGHT 0b01  // Light blocks are not visible to this ray
 #define RAY_PREVIEW  0b10
 
 typedef struct {
     float3 origin;
     float3 direction;
+    // The block (pointer into the block palette) that the ray is currently inside. 0 is air. Chunky tracks this
+    // (Ray.currentMaterial) so rays do not hit the boundary between two cells of the same material.
     int material;
     int flags;
 } Ray;
 
 typedef struct {
     float distance;
+    // The material (pointer into the material palette) of the surface that was hit.
     int material;
 
+    // The normal of the surface. This is the shading normal, which can differ from the geometry normal (water waves).
     float3 normal;
+    // The normal of the real surface, which is used to keep rays from crossing the surface after a bounce.
+    float3 geomNormal;
     float2 texCoord;
+
+    // The blocks (pointers into the block palette) that the ray was inside before and after the hit.
+    int prevBlock;
+    int block;
 } IntersectionRecord;
 
 IntersectionRecord IntersectionRecord_new() {
@@ -26,6 +36,9 @@ IntersectionRecord IntersectionRecord_new() {
     record.distance = HUGE_VALF;
     record.material = 0;
     record.normal = (float3) (0, 1, 0);
+    record.geomNormal = (float3) (0, 1, 0);
+    record.prevBlock = 0;
+    record.block = 0;
     return record;
 }
 
