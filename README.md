@@ -14,7 +14,7 @@ This is a plugin for [Chunky](https://github.com/chunky-dev/chunky) which harnes
 > of [ads103](https://github.com/ads103). The goal was to bring the renderer to the level of the CPU renderer.
 > Claude Code checked its work by rendering test scenes with both renderers and comparing the images (see
 > [How it was tested](#how-it-was-tested)). Apart from that, the result has only had brief manual testing so far.
-> Expect bugs, and please report them.
+> Expect bugs.
 
 ## Parity target
 
