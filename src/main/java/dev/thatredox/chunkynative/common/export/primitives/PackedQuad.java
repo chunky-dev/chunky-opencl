@@ -14,9 +14,23 @@ public class PackedQuad implements Packer {
     public final int material;
     public final int flags;
 
+    public static final int FLAG_DOUBLE_SIDED = 1;
+    public static final int FLAG_ANIMATED = 2;
+    public static final int FLAG_ANIMATION_POSITIONAL = 4;
+
     public PackedQuad(Quad quad, Texture texture, Tint tint, Material material,
                       AbstractTextureLoader texturePalette,
                       ResourcePalette<PackedMaterial> materialPalette) {
+        this(quad, texture, tint, material, texturePalette, materialPalette, 0);
+    }
+
+    /**
+     * @param animationFlags 0, or the flags of an animated quad (see {@link #animationFlags}).
+     */
+    public PackedQuad(Quad quad, Texture texture, Tint tint, Material material,
+                      AbstractTextureLoader texturePalette,
+                      ResourcePalette<PackedMaterial> materialPalette,
+                      int animationFlags) {
         this.vectors[0] = (float) quad.o.x;
         this.vectors[1] = (float) quad.o.y;
         this.vectors[2] = (float) quad.o.z;
@@ -31,11 +45,23 @@ public class PackedQuad implements Packer {
         this.vectors[11] = (float) quad.uv.z;
         this.vectors[12] = (float) quad.uv.w;
         this.material = materialPalette.put(new PackedMaterial(texture, tint, material, texturePalette));
-        int flags = 0;
+        int flags = animationFlags;
         if (quad.doubleSided) {
-            flags |= 1;
+            flags |= FLAG_DOUBLE_SIDED;
         }
         this.flags = flags;
+    }
+
+    /**
+     * The flags of a quad with an animated texture: bit 1 = animated, bit 2 = the frame depends on the position of the
+     * block, bits 8-19 = the number of frames and bits 20-31 = frames per second. The kernel selects the frame.
+     */
+    public static int animationFlags(int frames, int framerate, boolean positional) {
+        if (frames < 1 || frames > 0xFFF) {
+            throw new IllegalArgumentException("Unsupported number of animation frames: " + frames);
+        }
+        int rate = Math.max(0, Math.min(framerate, 0xFFF));
+        return FLAG_ANIMATED | (positional ? FLAG_ANIMATION_POSITIONAL : 0) | (frames << 8) | (rate << 20);
     }
 
     /**
@@ -54,7 +80,7 @@ public class PackedQuad implements Packer {
      * 11: UV Z
      * 12: UV W
      * 13: Material reference
-     * 14: Flags bitfield. 1 if doublesided.
+     * 14: Flags bitfield. 1 if doublesided, see animationFlags for the animation bits.
      */
     @Override
     public IntArrayList pack() {

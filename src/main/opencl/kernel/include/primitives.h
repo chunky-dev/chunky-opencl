@@ -57,8 +57,8 @@ float AABB_quick_intersect(AABB self, float3 origin, float3 invDir) {
 }
 
 
-// Exit from an AABB
-float AABB_exit(AABB self, float3 origin, float3 invDir) {
+// Exit from an AABB. `axis` is the axis (0, 1, 2) of the face that the ray leaves through.
+float AABB_exit(AABB self, float3 origin, float3 invDir, int* axis) {
     float3 minVals = (float3) (self.xmin, self.ymin, self.zmin);
     float3 maxVals = (float3) (self.xmax, self.ymax, self.zmax);
 
@@ -66,7 +66,45 @@ float AABB_exit(AABB self, float3 origin, float3 invDir) {
     float3 t2s = (maxVals - origin) * invDir;
 
     float3 tmaxs = fmax(t1s, t2s);
+    // A ray that is parallel to an axis and on a face of the box has 0 * infinity = NaN for that axis.
+    tmaxs = select(tmaxs, (float3) (INFINITY), isnan(tmaxs));
+    if (tmaxs.x <= tmaxs.y && tmaxs.x <= tmaxs.z) {
+        *axis = 0;
+    } else if (tmaxs.y <= tmaxs.z) {
+        *axis = 1;
+    } else {
+        *axis = 2;
+    }
     return fmin(tmaxs.x, fmin(tmaxs.y, tmaxs.z));
+}
+
+// Chunky finds the cell behind the face that a ray leaves a cell through by moving the ray a little bit past that face.
+// Floats cannot always do that: far away from the origin they are further apart than the step (at 512 they are 6e-5
+// apart and a step of OFFSET along the ray is less than that along most axes), so the ray never leaves the cell and
+// the walk gives up. These two functions give the coordinate of the cell behind the face along the axis that the ray
+// leaves through, and move a cell that was found from the position of the ray there if it is stuck in the old cell.
+// `box` is the cell that the ray leaves.
+int AABB_coordinateBehind(AABB box, float3 direction, int axis) {
+    if (axis == 0) {
+        return direction.x > 0 ? (int) box.xmax : (int) box.xmin - 1;
+    } else if (axis == 1) {
+        return direction.y > 0 ? (int) box.ymax : (int) box.ymin - 1;
+    } else {
+        return direction.z > 0 ? (int) box.zmax : (int) box.zmin - 1;
+    }
+}
+
+// Moves a cell that was found from the position of a ray to the cell behind the face, if it is not already there or
+// further along. `value` is the coordinate that AABB_coordinateBehind gave, `axis` -1 does nothing.
+int3 int3_advance(int3 cell, int axis, int value, float3 direction) {
+    if (axis == 0) {
+        cell.x = direction.x > 0 ? max(cell.x, value) : min(cell.x, value);
+    } else if (axis == 1) {
+        cell.y = direction.y > 0 ? max(cell.y, value) : min(cell.y, value);
+    } else if (axis == 2) {
+        cell.z = direction.z > 0 ? max(cell.z, value) : min(cell.z, value);
+    }
+    return cell;
 }
 
 // Test for an intersection and calculate the normal and UV.
@@ -126,9 +164,10 @@ bool AABB_full_intersect(AABB self, Ray ray, IntersectionRecord* record) {
     return true;
 }
 
-// Test for an intersection and calculate the normal and UV.
-// Returns NaN if there was no intersection. Returns the distance if
-// there was an intersection. Uses full block uv mapping.
+// Test for an intersection and calculate the normal and UV. Uses full block uv mapping.
+// Like Chunky, this hits the nearest face that the ray crosses ahead of its origin, so a ray that starts inside of the
+// box (for example because it just left a neighboring block) hits the inside of the face that it leaves the box
+// through.
 bool AABB_full_intersect_map_2(AABB self, Ray ray, IntersectionRecord* record) {
     float3 minVals = (float3) (self.xmin, self.ymin, self.zmin);
     float3 maxVals = (float3) (self.xmax, self.ymax, self.zmax);
@@ -146,35 +185,45 @@ bool AABB_full_intersect_map_2(AABB self, Ray ray, IntersectionRecord* record) {
     if (tmax < tmin) {
         return false;
     }
+
+    // The ray starts inside of the box: it hits the face it exits through.
+    float t = tmin;
+    if (tmin < -EPS) {
+        t = tmax;
+        if (t < -EPS) {
+            return false;
+        }
+    }
+
     // Intersection too far
-    if (tmin >= record->distance) {
+    if (t >= record->distance) {
         return false;
     }
 
-    record->distance = tmin;
+    record->distance = t;
 
-    float3 o = ray.origin + tmin * ray.direction;
-    if (t1s.x == tmin) {
+    float3 o = ray.origin + t * ray.direction;
+    if (t1s.x == t) {
         record->texCoord = (float2) (o.z, o.y);
         record->normal = (float3) (-1, 0, 0);
     }
-    if (t2s.x == tmin) {
+    if (t2s.x == t) {
         record->texCoord = (float2) (1 - o.z, o.y);
         record->normal = (float3) (1, 0, 0);
     }
-    if (t1s.y == tmin) {
+    if (t1s.y == t) {
         record->texCoord = (float2) (o.x, o.z);
         record->normal = (float3) (0, -1, 0);
     }
-    if (t2s.y == tmin) {
+    if (t2s.y == t) {
         record->texCoord = (float2) (o.x, 1 - o.z);
         record->normal = (float3) (0, 1, 0);
     }
-    if (t1s.z == tmin) {
+    if (t1s.z == t) {
         record->texCoord = (float2) (1 - o.x, o.y);
         record->normal = (float3) (0, 0, -1);
     }
-    if (t2s.z == tmin) {
+    if (t2s.z == t) {
         record->texCoord = (float2) (o.x, o.y);
         record->normal = (float3) (0, 0, 1);
     }
@@ -222,7 +271,7 @@ bool TexturedAABB_intersect(TexturedAABB self, image2d_array_t atlas, MaterialPa
     IntersectionRecord tempRecord = *record;
 
     bool hit = AABB_full_intersect_map_2(self.box, ray, &tempRecord);
-    if (!hit || tempRecord.distance < -EPS) {
+    if (!hit) {
         return false;
     }
 
@@ -317,9 +366,33 @@ Quad Quad_new(__global const int* quadModels, int index) {
     return q;
 }
 
-bool Quad_intersect(Quad self, image2d_array_t atlas, MaterialPalette materialPalette, Ray ray, IntersectionRecord* record, MaterialSample* sample) {
+// Quad flags. Must match PackedQuad.java.
+#define QUAD_DOUBLE_SIDED 1
+#define QUAD_ANIMATED 2
+#define QUAD_ANIMATION_POSITIONAL 4
+
+// Chunky's AnimatedQuadModel: the texture is a vertical strip of frames. Select the frame that is shown at the given
+// time (and, for positional animations like fire, at the given block) and return the coordinates in the whole strip.
+float2 Quad_animatedTexCoord(int flags, float2 texCoord, int3 blockPosition, float animationTime) {
+    int frames = (flags >> 8) & 0xFFF;
+    int framerate = (int) (((uint) flags) >> 20);
+    uint frame = (uint) ((int) (animationTime * framerate));
+    if (flags & QUAD_ANIMATION_POSITIONAL) {
+        // MinecraftPRNG.rand, in 32 bits: only the low bits of the result are used, and they only depend on the low
+        // bits of the position.
+        uint pr = ((uint) blockPosition.x * 3129871u) ^ ((uint) blockPosition.z * 116129781u) ^ (uint) blockPosition.y;
+        frame += pr * pr * 42317861u + pr * 11u;
+    }
+    int i = ((int) frame) % frames;
+    if (i < 0) i += frames;
+    // Chunky picks row (1 - v) * frameHeight + i * frameHeight of the strip.
+    texCoord.y = (texCoord.y + (float) (frames - 1 - i)) / frames;
+    return texCoord;
+}
+
+bool Quad_intersect(Quad self, image2d_array_t atlas, MaterialPalette materialPalette, Ray ray, int3 blockPosition, float animationTime, IntersectionRecord* record, MaterialSample* sample) {
     float3 n = normalize(cross(self.xv, self.yv));
-    bool doubleSided = self.flags & 1;
+    bool doubleSided = self.flags & QUAD_DOUBLE_SIDED;
     
     float denom = dot(ray.direction, n);
     if (denom < -EPS || (doubleSided && denom > EPS)) {
@@ -331,10 +404,14 @@ bool Quad_intersect(Quad self, image2d_array_t atlas, MaterialPalette materialPa
 
             if (u >= 0 && u <= 1 && v >= 0 && v <= 1) {
                 float2 texCoord = (float2) (self.uv.x + (u * self.uv.y), self.uv.z + (v * self.uv.w));
+                if (self.flags & QUAD_ANIMATED) {
+                    texCoord = Quad_animatedTexCoord(self.flags, texCoord, blockPosition, animationTime);
+                }
                 Material material = Material_get(materialPalette, self.material);
                 if (Material_sample(material, atlas, texCoord, sample)) {
                     record->texCoord = texCoord;
-                    record->normal = n;
+                    // Double sided quads can be hit from behind. Like Chunky, orient the normal towards the ray.
+                    record->normal = denom > 0 ? -n : n;
                     record->distance = t;
                     record->material = self.material;
                     return true;
