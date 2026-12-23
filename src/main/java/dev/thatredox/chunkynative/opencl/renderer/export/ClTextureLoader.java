@@ -30,7 +30,17 @@ public class ClTextureLoader extends AbstractTextureLoader implements AutoClosea
 
     @Override
     public void close() {
-        texture.close();
+        if (texture != null) {
+            texture.close();
+        }
+    }
+
+    /**
+     * Free the texture atlas when the scene loader replaces this texture loader (it can be hundreds of megabytes).
+     */
+    @Override
+    public void release() {
+        close();
     }
 
     @Override
@@ -44,8 +54,15 @@ public class ClTextureLoader extends AbstractTextureLoader implements AutoClosea
         for (AtlasTexture tex : texs) {
             if (!insertTex(layers, tex)) {
                 layers.add(new boolean[256][256]);
-                insertTex(layers, tex);
+                if (!insertTex(layers, tex)) {
+                    throw new IllegalStateException("Texture too large for atlas: "
+                            + tex.getWidth() + "x" + tex.getHeight());
+                }
             }
+        }
+
+        if (Boolean.getBoolean("chunkycl.debug")) {
+            System.err.println("[ChunkyCL] texture atlas: " + texs.size() + " textures in " + layers.size() + " layers");
         }
 
         cl_image_format fmt = new cl_image_format();
@@ -53,8 +70,8 @@ public class ClTextureLoader extends AbstractTextureLoader implements AutoClosea
         fmt.image_channel_data_type = CL_UNORM_INT8;
 
         cl_image_desc desc = new cl_image_desc();
-        desc.image_width = 8192;
-        desc.image_height = 8192;
+        desc.image_width = 4096;
+        desc.image_height = 4096;
         desc.image_array_size = layers.size();
         desc.image_type = CL_MEM_OBJECT_IMAGE2D_ARRAY;
 
@@ -75,8 +92,8 @@ public class ClTextureLoader extends AbstractTextureLoader implements AutoClosea
 
     private static boolean insertTex(ArrayList<boolean[][]> layers, AtlasTexture tex) {
         int l = 0;
-        int blockWidth = Math.max(1, tex.getWidth() / 16);
-        int blockHeight = Math.max(1, tex.getHeight() / 16);
+        int blockWidth = Math.max(1, (tex.getWidth() + 15) / 16);
+        int blockHeight = Math.max(1, (tex.getHeight() + 15) / 16);
         for (boolean[][] layer : layers) {
             for (int x = 0; x < 256; x++) {
                 for (int y = 0; y < 256; y++) {

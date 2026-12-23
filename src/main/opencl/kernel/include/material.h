@@ -20,13 +20,35 @@ MaterialPalette MaterialPalette_new(__global const int* palette) {
     return p;
 }
 
+// Material flags. Must be kept in sync with PackedMaterial.java.
+#define MATERIAL_FLAG_COLOR_TEXTURE (1 << 2)
+#define MATERIAL_FLAG_OPAQUE (1 << 3)
+#define MATERIAL_FLAG_REFRACTIVE (1 << 4)
+#define MATERIAL_FLAG_SUBSURFACE_SCATTERING (1 << 5)
+#define MATERIAL_FLAG_WATER (1 << 6)
+#define MATERIAL_FLAG_WATER_BOUNDARY (1 << 7)
+#define MATERIAL_FLAG_KEEP_COLOR (1 << 8)
+
+// Tint types. Must be kept in sync with PackedMaterial.java.
+#define TINT_NONE 0
+#define TINT_BIOME_FOLIAGE 1
+#define TINT_BIOME_GRASS 2
+#define TINT_BIOME_WATER 3
+#define TINT_BIOME_DRY_FOLIAGE 4
+#define TINT_CONSTANT 0xFF
+#define TINT_LIGHT 0xFE
+
 typedef struct {
     unsigned int flags;
     unsigned int tint;
     unsigned int textureSize;
     unsigned int color;
-    unsigned int normal_emittance;
-    unsigned int specular_metalness_roughness;
+    float emittance;
+    float specular;
+    float metalness;
+    float roughness;
+    float ior;
+    float3 tintColor;
 } Material;
 
 Material Material_get(MaterialPalette self, int material) {
@@ -35,8 +57,13 @@ Material Material_get(MaterialPalette self, int material) {
     m.tint = self.palette[material + 1];
     m.textureSize = self.palette[material + 2];
     m.color = self.palette[material + 3];
-    m.normal_emittance = self.palette[material + 4];
-    m.specular_metalness_roughness = self.palette[material + 5];
+    m.emittance = as_float(self.palette[material + 4]);
+    m.specular = as_float(self.palette[material + 5]);
+    m.metalness = as_float(self.palette[material + 6]);
+    m.roughness = as_float(self.palette[material + 7]);
+    m.ior = as_float(self.palette[material + 8]);
+    m.tintColor = (float3) (as_float(self.palette[material + 9]), as_float(self.palette[material + 10]),
+                            as_float(self.palette[material + 11]));
     return m;
 }
 
@@ -46,74 +73,58 @@ typedef struct {
     float specular;
     float metalness;
     float roughness;
+    bool subsurface;  // MATERIAL_FLAG_SUBSURFACE_SCATTERING
 } MaterialSample;
 
-bool Material_sample(Material self, image2d_array_t atlas, float2 uv, MaterialSample* sample) {
-    // Color
+// The alpha of the color of a material at the given texture coordinates. This is what decides if a ray hits a surface, the color
+// is only needed for the closest one.
+float Material_alpha(MaterialPalette self, int material, image2d_array_t atlas, float2 uv) {
+    __global const int* data = self.palette + material;
+    if (data[0] & MATERIAL_FLAG_COLOR_TEXTURE) {
+        return Atlas_read_alpha(uv.x, uv.y, data[3], data[2], atlas);
+    }
+    return ((data[3] >> 24) & 0xFF) / 255.0f;
+}
+
+// The color of a material at the given texture coordinates.
+//
+// Chunky does not discard the transparent parts of the textures of full blocks: the ray hits the block and decides what to do
+// with the alpha value. Full blocks that are opaque ignore the alpha of their texture.
+//
+// Biome tints are not applied here because they depend on the position of the block, see biomes.h.
+float4 Material_color(Material self, image2d_array_t atlas, float2 uv, bool fullBlock) {
     float4 color;
-    if (self.flags & 0b100)
+    if (self.flags & MATERIAL_FLAG_COLOR_TEXTURE)
         color = Atlas_read_uv(uv.x, uv.y, self.color, self.textureSize, atlas);
     else
         color = colorFromArgb(self.color);
-    
-    if (self.tint == 0xFE000000) {
-        // Light block
-        sample->color.xyz = 0.5;
-        sample->color.w = 1.0;
-    } else if (color.w > EPS) {
-        sample->color = color;
-    } else {
-        return false;
-    }
 
-    // Tint
-    switch (self.tint >> 24) {
-        case 0xFF:
-            sample->color *= colorFromArgb(self.tint);
-            break;
-        case 1:
-            // TODO Proper foliage tint
-            sample->color *= colorFromArgb(0xFF71A74D);
-            break;
-        case 2:
-            // TODO Proper grass tint
-            sample->color *= colorFromArgb(0xFF8EB971);
-            break;
-        case 3:
-            // TODO Proper water tint
-            sample->color *= colorFromArgb(0xFF3F76E4);
-            break;
+    if (self.tint == TINT_CONSTANT) {
+        color.xyz *= self.tintColor;
     }
-
-    // (Normal) emittance
-    if (self.flags & 0b010)
-        sample->emittance = Atlas_read_uv(uv.x, uv.y, self.normal_emittance, self.textureSize, atlas).w;
-    else
-        sample->emittance = (self.normal_emittance & 0xFF) / 255.0;
-
-    // specular, metalness, roughness
-    if (self.flags & 0b001) {
-        float3 smr = Atlas_read_uv(uv.x, uv.y, self.specular_metalness_roughness, self.textureSize, atlas).xyz;
-        sample->specular = smr.x;
-        sample->metalness = smr.y;
-        sample->roughness = smr.z;
-    } else {
-        sample->specular = (self.specular_metalness_roughness & 0xFF) / 255.0;
-        sample->metalness = ((self.specular_metalness_roughness >> 8) & 0xFF) / 255.0;
-        sample->roughness = ((self.specular_metalness_roughness >> 16) & 0xFF) / 255.0;
+    if (fullBlock && (self.flags & MATERIAL_FLAG_OPAQUE)) {
+        color.w = 1;
     }
-    
-    return true;
+    return color;
+}
+
+// Fill in the properties of the sample that only depend on the material.
+void Material_fillSample(Material self, MaterialSample* sample) {
+    sample->emittance = self.emittance;
+    sample->specular = self.specular;
+    sample->metalness = self.metalness;
+    sample->roughness = self.roughness;
+    sample->subsurface = (self.flags & MATERIAL_FLAG_SUBSURFACE_SCATTERING) != 0;
 }
 
 float3 _Material_diffuseReflection(IntersectionRecord record, Random random) {
     float x1 = Random_nextFloat(random);
     float x2 = Random_nextFloat(random);
     float r = sqrt(x1);
-    float theta = 2 * M_PI_F * x2;
+    float theta = 2 * x2;
 
-    float tx = r * cos(theta);
-    float ty = r * sin(theta);
+    float tx = r * cospi(theta);
+    float ty = r * sinpi(theta);
     float tz = sqrt(1 - x1);
 
     // Transform from tangent space to world space
@@ -121,7 +132,7 @@ float3 _Material_diffuseReflection(IntersectionRecord record, Random random) {
     float ux, uy, uz;
     float vx, vy, vz;
 
-    if (fabs(record.normal.x) > 0.1) {
+    if (fabs(record.normal.x) > 0.1f) {
         xx = 0;
         xy = 1;
     } else {
@@ -160,9 +171,12 @@ float3 _Material_specularReflection(IntersectionRecord record, MaterialSample sa
         direction = diffuseDirection + direction * (1 - sample.roughness);
     }
 
-    if (signbit(dot(record.normal, direction)) == signbit(dot(record.normal, ray.direction))) {
-        float factor = copysign(dot(record.normal, ray.direction), -EPS - dot(record.normal, direction));
-        direction += factor * record.normal;
+    // After a reflection, the direction and the incoming direction must be on different sides of the surface. If
+    // that is not the case (which can happen with rough reflections) the direction is pushed to the correct side.
+    float incoming = dot(record.geomNormal, ray.direction);
+    if (signbit(dot(record.geomNormal, direction)) == signbit(incoming)) {
+        float factor = (incoming > 0 ? -EPS : EPS) - dot(record.geomNormal, direction);
+        direction = normalize(direction + factor * record.geomNormal);
     }
 
     return normalize(direction);

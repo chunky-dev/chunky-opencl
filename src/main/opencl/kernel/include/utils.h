@@ -3,13 +3,16 @@
 
 #include "../opencl.h"
 
+// Convert a packed ARGB color (8 bit per component, non-linear) to linear floating point components, in the same way
+// as Chunky does for textures.
 float4 colorFromArgb(unsigned int argb) {
     float4 color;
     color.w = (argb >> 24) & 0xFF;
     color.x = (argb >> 16) & 0xFF;
     color.y = (argb >> 8) & 0xFF;
     color.z = argb & 0xFF;
-    color /= 256.0f;
+    color /= 255.0f;
+    color.xyz = native_powr(color.xyz, 2.2f);
     return color;
 }
 

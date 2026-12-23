@@ -37,6 +37,17 @@ public class ClPackedResourcePalette<T extends Packer> implements ResourcePalett
 
     @Override
     public void close() {
-        buffer.close();
+        if (buffer != null) {
+            buffer.close();
+        }
+    }
+
+    /**
+     * Free the GPU buffer, which was built from the palette when it was first used. The scene loader calls this when
+     * the palette is replaced, otherwise the buffer would stay on the GPU until the garbage collector gets to it.
+     */
+    @Override
+    public void release() {
+        close();
     }
 }

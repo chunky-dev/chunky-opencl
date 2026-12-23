@@ -9,6 +9,7 @@ import it.unimi.dsi.fastutil.floats.FloatList;
 import org.jocl.Pointer;
 import org.jocl.Sizeof;
 import se.llbit.chunky.main.Chunky;
+import se.llbit.chunky.renderer.ApertureShape;
 import se.llbit.chunky.renderer.scene.Camera;
 import se.llbit.chunky.renderer.scene.Scene;
 import se.llbit.math.Matrix3;
@@ -46,10 +47,15 @@ public class ClCamera implements AutoCloseable {
 
         switch (camera.getProjectionMode()) {
             case PINHOLE:
-                projType = 0;
-                settings.add(camera.infiniteDoF() ? 0 : (float) (camera.getSubjectDistance() / camera.getDof()));
-                settings.add((float) camera.getSubjectDistance());
-                settings.add((float) Camera.clampedFovTan(camera.getFov()));
+                // Aperture masks are only available on the CPU, those cameras use pre-generated rays.
+                if (camera.infiniteDoF() || camera.getApertureShape() == ApertureShape.CIRCLE) {
+                    projType = 0;
+                    settings.add(camera.infiniteDoF() ? 0 : (float) (camera.getSubjectDistance() / camera.getDof()));
+                    settings.add((float) camera.getSubjectDistance());
+                    settings.add((float) Camera.clampedFovTan(camera.getFov()));
+                    settings.add((float) camera.getShiftX());
+                    settings.add((float) camera.getShiftY());
+                }
                 break;
             default:
                 // We need to pre-generate rays
@@ -96,7 +102,14 @@ public class ClCamera implements AutoCloseable {
                 float ox = jitter ? random.nextFloat(): 0.5f;
                 float oy = jitter ? random.nextFloat(): 0.5f;
 
-                cam.calcViewRay(ray, -halfWidth + (i + ox + cropX) * invHeight, -0.5 + (j + oy + cropY) * invHeight);
+                double x = -halfWidth + (i + ox + cropX) * invHeight;
+                double y = -0.5 + (j + oy + cropY) * invHeight;
+                if (jitter) {
+                    // Only the variant with a random number stream applies the depth of field.
+                    cam.calcViewRay(ray, random, x, y);
+                } else {
+                    cam.calcViewRay(ray, x, y);
+                }
                 ray.o.sub(scene.getOrigin());
 
                 System.arraycopy(Util.vector3ToFloat(ray.o), 0, rays, offset, 3);

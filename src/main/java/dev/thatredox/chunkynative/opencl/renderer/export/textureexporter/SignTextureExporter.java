@@ -32,15 +32,22 @@ public class SignTextureExporter implements TextureExporter {
         for (int y = 0; y < height; y++) {
             for (int x = 0 ; x < width; x++) {
                 float[] rgba = texture.getColor((double) x / width, 1 - (double) y / height);
-                this.tex[index] = (byte) (rgba[0] * 255.0);
-                this.tex[index+1] = (byte) (rgba[1] * 255.0);
-                this.tex[index+2] = (byte) (rgba[2] * 255.0);
-                this.tex[index+3] = (byte) (rgba[3] * 255.0);
+                // Back to non-linear color space, see DefaultTextureExporter.
+                this.tex[index] = toSrgbByte(rgba[0]);
+                this.tex[index+1] = toSrgbByte(rgba[1]);
+                this.tex[index+2] = toSrgbByte(rgba[2]);
+                this.tex[index+3] = (byte) Math.round(rgba[3] * 255.0);
                 index += 4;
             }
         }
     }
 
+
+    /** Linear to non-linear color space with rounding, the inverse of Chunky's lookup table. */
+    static byte toSrgbByte(float linear) {
+        double value = Math.pow(Math.max(0, linear), 1 / 2.2f);
+        return (byte) Math.round(Math.min(1.0, value) * 255);
+    }
 
     @Override
     public int getWidth() {

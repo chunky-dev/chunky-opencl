@@ -55,15 +55,16 @@ public class KernelLoader {
      * @param context       OpenCL context.
      * @param base          Kernel base directory name.
      * @param kernelName    Kernel entrypoint filename.
+     * @param options       Options for the compiler, for example macros.
      * @return OpenCL program.
      */
-    public static cl_program loadProgram(ClContext context, String base, String kernelName) {
+    public static cl_program loadProgram(ClContext context, String base, String kernelName, String options) {
         return context.loadProgram(file -> {
             String program = instance.rawSourceReader.apply(base, file);
             Matcher matcher = openclIncludeMatcher.matcher(program);
             program = matcher.replaceFirst("// #include \"../opencl.h\"");
             return program;
-        }, kernelName);
+        }, kernelName, options);
     }
 
     public static boolean canHotReload() {

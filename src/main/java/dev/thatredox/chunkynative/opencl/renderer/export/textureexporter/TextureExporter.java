@@ -1,6 +1,7 @@
 package dev.thatredox.chunkynative.opencl.renderer.export.textureexporter;
 
 import se.llbit.chunky.resources.SignTexture;
+import se.llbit.chunky.resources.SolidColorTexture;
 import se.llbit.chunky.resources.Texture;
 
 public interface TextureExporter {
@@ -13,6 +14,9 @@ public interface TextureExporter {
     static TextureExporter getExporter(Texture texture) {
         if (texture instanceof SignTexture) {
             return new SignTextureExporter((SignTexture) texture);
+        }
+        if (texture instanceof SolidColorTexture) {
+            return new SolidColorTextureExporter((SolidColorTexture) texture);
         }
         return new DefaultTextureExporter(texture);
     }

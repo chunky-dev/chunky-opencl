@@ -8,23 +8,25 @@
 typedef struct {
     __global const int* bvh;
     __global const int* trigs;
-    MaterialPalette* materialPalette;
 } Bvh;
 
-Bvh Bvh_new(__global const int* bvh, __global const int* trigs, MaterialPalette* materialPalette) {
+Bvh Bvh_new(__global const int* bvh, __global const int* trigs) {
     Bvh b;
     b.bvh = bvh;
     b.trigs = trigs;
-    b.materialPalette = materialPalette;
     return b;
 }
 
-bool Bvh_intersect(Bvh self, image2d_array_t atlas, MaterialPalette palette, Ray ray, IntersectionRecord* record, MaterialSample* sample) {
+// The size of the traversal stack. A tree is at most as deep as the stack needs to be, and the scene loader warns when
+// a BVH is deeper than this.
+#define BVH_STACK_SIZE 64
+
+bool Bvh_intersect(Bvh self, image2d_array_t atlas, MaterialPalette palette, Ray ray, IntersectionRecord* record) {
     bool hit = false;
     
     int toVisit = 0;
     int currentNode = 0;
-    int nodesToVisit[64];
+    int nodesToVisit[BVH_STACK_SIZE];
     int node[7];
     AABB box;
     float3 invDir = 1 / ray.direction;
@@ -39,7 +41,7 @@ bool Bvh_intersect(Bvh self, image2d_array_t atlas, MaterialPalette palette, Ray
 
             for (int i = 0; i < numPrim; i++) {
                 Triangle trig = Triangle_new(self.trigs, primIndex + 1 + TRIANGLE_SIZE * i);
-                hit |= Triangle_intersect(trig, atlas, palette, ray, record, sample);
+                hit |= Triangle_intersect(trig, atlas, palette, ray, record);
             }
 
             if (toVisit == 0) break;
@@ -76,10 +78,11 @@ bool Bvh_intersect(Bvh self, image2d_array_t atlas, MaterialPalette palette, Ray
             } else if (isnan(t2) || t2 > record->distance) {
                 currentNode += 7;
             } else if (t1 < t2) {
-                nodesToVisit[toVisit++] = offset;
+                // On overflow the farther node is dropped. That loses geometry but never writes outside of the stack.
+                if (toVisit < BVH_STACK_SIZE) nodesToVisit[toVisit++] = offset;
                 currentNode += 7;
             } else {
-                nodesToVisit[toVisit++] = currentNode + 7;
+                if (toVisit < BVH_STACK_SIZE) nodesToVisit[toVisit++] = currentNode + 7;
                 currentNode = offset;
             }
         }
