@@ -3,9 +3,10 @@
 
 #include "../opencl.h"
 #include "rt.h"
-#include "octree.h"
+#include "world.h"
 #include "block.h"
 #include "constants.h"
+#include "features.h"
 #include "bvh.h"
 #include "sky.h"
 #include "settings.h"
@@ -15,74 +16,63 @@
 
 
 typedef struct {
-    Octree octree;
-    // The octree with the water. Chunky keeps water apart from the other blocks.
-    Octree waterOctree;
+    World world;
     Bvh worldBvh;
     Bvh actorBvh;
     BlockPalette blockPalette;
     MaterialPalette materialPalette;
     __global const int* biomeData;
     Settings settings;
-    int drawDepth;
 } Scene;
 
+Scene Scene_new(
+        __global const int* worldData,
+        __global const int* bPalette,
+        __global const int* quadModels,
+        __global const int* aabbModels,
+        __global const int* worldBvhData,
+        __global const int* actorBvhData,
+        __global const int* bvhTrigs,
+        __global const int* matPalette,
+        __global const int* settingsData,
+        __global const int* biomeData
+) {
+    Scene scene;
+    scene.settings = Settings_new(settingsData);
+    scene.world = World_new(worldData);
+    scene.worldBvh = Bvh_new(worldBvhData, bvhTrigs);
+    scene.actorBvh = Bvh_new(actorBvhData, bvhTrigs);
+    scene.blockPalette = BlockPalette_new(bPalette, quadModels, aabbModels, scene.settings.animationTime);
+    scene.materialPalette = MaterialPalette_new(matPalette);
+    scene.biomeData = biomeData;
+    return scene;
+}
 
 // Find the closest intersection of a ray with the scene. The ray is inside the block `ray.material`. This follows
 // Chunky's Scene.intersect and Scene.worldIntersection. The sample is filled in with the color of the surface that was
 // hit, including biome tints, and `record->geomNormal` is set.
 bool closestIntersect(Scene self, image2d_array_t atlas, Ray ray, IntersectionRecord* record, MaterialSample* sample, Material* mat) {
     IntersectionRecord tempRecord = *record;
-    // Entities do not change the medium of the ray. The octree overrides this if it finds a closer hit.
+    // Entities do not change the medium of the ray. The world overrides this if it finds a closer hit.
     tempRecord.prevBlock = ray.material;
     tempRecord.block = ray.material;
 
     bool hit = false;
-    // The two BVHs and the two octrees are walked in loops, so that the (large) traversal code is only compiled once.
-    for (int i = 0; i < 2; i++) {
-        hit |= Bvh_intersect(i == 0 ? self.worldBvh : self.actorBvh, atlas, self.materialPalette, ray, &tempRecord, sample);
-    }
-
-    bool inWater = BlockPalette_isWater(self.blockPalette, ray.material);
-    bool worldHit = false;
-    // Pass 0 is the world octree. Pass 1 is the octree with the water, unless the ray is inside of water: then it leaves
-    // the water at the surface (see below).
-    for (int pass = 0; pass < (inWater ? 1 : 2); pass++) {
-        IntersectionRecord passRecord = tempRecord;
-        if (pass == 1 && hit) {
-            // The sides of a block in water and the sides of the water are in the same place. Chunky shows the block, so
-            // the water has to be closer by more than the rounding error, which grows with the size of the numbers.
-            float3 absOrigin = fabs(ray.origin);
-            passRecord.distance -= OFFSET + 1.0e-6f * (fmax(absOrigin.x, fmax(absOrigin.y, absOrigin.z)) + tempRecord.distance);
-        }
-        if (Octree_octreeIntersect(pass == 0 ? self.octree : self.waterOctree, atlas, self.blockPalette,
-                self.materialPalette, self.drawDepth, ray, &passRecord, sample)) {
-            tempRecord = passRecord;
-            hit = true;
-            if (pass == 0) {
-                worldHit = true;
-            }
+    if (HAS_FEATURE(FEATURE_ENTITIES)) {
+        // The two BVHs are walked in a loop, so that the (large) traversal code is only compiled once.
+        for (int i = 0; i < 2; i++) {
+            hit |= Bvh_intersect(i == 0 ? self.worldBvh : self.actorBvh, atlas, self.materialPalette, ray, &tempRecord);
         }
     }
 
-    if (inWater) {
-        // The ray is inside of water. It leaves the water at the surface, unless it hits something else first.
-        IntersectionRecord waterRecord = tempRecord;
-        MaterialSample waterSample = *sample;
-        if (Octree_exitWater(self.waterOctree, self.blockPalette, self.drawDepth, ray, &waterRecord, &waterSample)) {
-            tempRecord = waterRecord;
-            *sample = waterSample;
-            hit = true;
-        } else if (worldHit && BlockPalette_isAir(self.blockPalette, tempRecord.prevBlock)) {
-            // The world octree represents water as air, but the ray was in water before the hit.
-            tempRecord.prevBlock = ray.material;
-        }
-    }
+    // The fog depends on how far the ray went through air, so it has to know about every block that the ray goes through.
+    bool skipTransparent = !HAS_FEATURE(FEATURE_FOG) || self.settings.fogMode == 0;
+    hit |= World_intersect(self.world, atlas, self.blockPalette, self.materialPalette, skipTransparent, ray, &tempRecord, sample);
 
     // Clouds are opaque white boxes in a layer that is a few blocks thick. They do not change the medium of the ray.
     bool cloudHit = false;
     bool planeHit = false;
-    if (self.settings.flags & FLAG_CLOUDS) {
+    if (HAS_FEATURE(FEATURE_CLOUDS) && (self.settings.flags & FLAG_CLOUDS)) {
         float t;
         float3 cloudNormal;
         if (Clouds_intersect(self.settings, ray.origin, ray.direction, HUGE_VALF, &t, &cloudNormal) &&
@@ -97,7 +87,7 @@ bool closestIntersect(Scene self, image2d_array_t atlas, Ray ray, IntersectionRe
     }
 
     // The water plane (Chunky's "water world" mode) is an infinite water surface.
-    if (self.settings.flags & FLAG_WATER_PLANE) {
+    if (HAS_FEATURE(FEATURE_WATER_PLANE) && (self.settings.flags & FLAG_WATER_PLANE)) {
         float t = (self.settings.waterPlaneHeight - ray.origin.y) / ray.direction.y;
         // Unless the plane is clipped, it is hidden inside of loaded chunks.
         if (t > 0 && t < tempRecord.distance &&
@@ -146,11 +136,16 @@ bool closestIntersect(Scene self, image2d_array_t atlas, Ray ray, IntersectionRe
     }
     *mat = Material_get(self.materialPalette, record->material);
     Material_fillSample(*mat, sample);
+    if (planeHit || record->coloring == COLORING_WHITE) {
+        sample->color = (float4) (1, 1, 1, 1);
+    } else if (record->coloring != COLORING_DONE) {
+        sample->color = Material_color(*mat, atlas, record->texCoord, record->coloring == COLORING_FULL_BLOCK);
+    }
 
     // Biome tints depend on the block that was hit, which is found just behind the surface.
     float3 hitPosition = ray.origin + ray.direction * record->distance;
     float3 tintPosition = hitPosition + ray.direction * OFFSET;
-    if (mat->flags & MATERIAL_FLAG_WATER) {
+    if ((HAS_BLOCK_TYPE(BLOCK_TYPE_WATER) || HAS_BLOCK_TYPE(BLOCK_TYPE_SPECIAL_MODEL)) && (mat->flags & MATERIAL_FLAG_WATER)) {
         Water_applySurface(self.settings, *mat, self.biomeData, tintPosition, sample);
         bool cauldron = (mat->flags & MATERIAL_FLAG_KEEP_COLOR) != 0;
         if (cauldron) {
@@ -164,7 +159,7 @@ bool closestIntersect(Scene self, image2d_array_t atlas, Ray ray, IntersectionRe
         bool waterSurface = (BlockPalette_isWater(self.blockPalette, record->block) && BlockPalette_isAir(self.blockPalette, record->prevBlock)) ||
                 (BlockPalette_isAir(self.blockPalette, record->block) && BlockPalette_isWater(self.blockPalette, record->prevBlock)) ||
                 cauldron;
-        if (self.settings.waterShader != WATER_SHADER_STILL && !(ray.flags & RAY_PREVIEW) &&
+        if (HAS_FEATURE(FEATURE_WAVES) && self.settings.waterShader != WATER_SHADER_STILL && !(ray.flags & RAY_PREVIEW) &&
                 record->normal.y != 0 && waterSurface) {
             float3 wavePosition = hitPosition;
             if (cauldron) {
@@ -198,10 +193,11 @@ float Scene_advanceToWorld(Scene self, Ray* ray) {
     if (self.settings.flags & (FLAG_CLOUDS | FLAG_WATER_PLANE)) {
         return 0;
     }
-    if (AABB_inside(self.octree.bounds, ray->origin)) {
+    AABB bounds = World_octreeBounds(self.world);
+    if (AABB_inside(bounds, ray->origin)) {
         return 0;
     }
-    float dist = AABB_quick_intersect(self.octree.bounds, ray->origin, 1 / ray->direction);
+    float dist = AABB_quick_intersect(bounds, ray->origin, 1 / ray->direction);
     if (isnan(dist) || dist < 8 * ADVANCE_MARGIN) {
         return 0;
     }
@@ -212,14 +208,17 @@ float Scene_advanceToWorld(Scene self, Ray* ray) {
 
 // Is the given point in water? (Chunky's Scene.isInWater)
 bool Scene_isInWater(Scene self, float3 position) {
-    if ((self.settings.flags & FLAG_WATER_PLANE) && position.y < self.settings.waterPlaneHeight) {
+    if (HAS_FEATURE(FEATURE_WATER_PLANE) && (self.settings.flags & FLAG_WATER_PLANE) && position.y < self.settings.waterPlaneHeight) {
         if (!(self.settings.flags & FLAG_WATER_PLANE_CLIP) || !Biomes_isLoaded(self.biomeData, position)) {
             return true;
         }
     }
+    if (!HAS_BLOCK_TYPE(BLOCK_TYPE_WATER)) {
+        return false;
+    }
     int3 bp = intFloorFloat3(position);
-    int block = Octree_get(&self.waterOctree, bp.x, bp.y, bp.z);
-    if (BlockPalette_type(self.blockPalette, block) != BLOCK_TYPE_WATER) {
+    int block = World_water(self.world, bp);
+    if (block == 0) {
         return false;
     }
     int data = self.blockPalette.blockPalette[block + 1];

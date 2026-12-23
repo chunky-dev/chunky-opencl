@@ -10,7 +10,7 @@ import static org.jocl.CL.clSetKernelArg;
 
 /**
  * Sets the kernel arguments that the render and preview kernels have in common. These must be kept in sync with the
- * beginning of the argument lists of both kernels in {@code rayTracer.c}.
+ * beginning of the argument lists of the kernels in {@code rayTracer.c} and {@code preview.c}.
  */
 public final class SceneKernelArgs {
     private SceneKernelArgs() {}
@@ -23,10 +23,7 @@ public final class SceneKernelArgs {
         clSetKernelArg(kernel, argIndex++, Sizeof.cl_mem, Pointer.to(camera.projectorType.get()));
         clSetKernelArg(kernel, argIndex++, Sizeof.cl_mem, Pointer.to(camera.cameraSettings.get()));
 
-        clSetKernelArg(kernel, argIndex++, Sizeof.cl_mem, Pointer.to(sceneLoader.getOctreeDepth().get()));
-        clSetKernelArg(kernel, argIndex++, Sizeof.cl_mem, Pointer.to(sceneLoader.getOctreeData().get()));
-        clSetKernelArg(kernel, argIndex++, Sizeof.cl_mem, Pointer.to(sceneLoader.getWaterOctreeDepth().get()));
-        clSetKernelArg(kernel, argIndex++, Sizeof.cl_mem, Pointer.to(sceneLoader.getWaterOctreeData().get()));
+        clSetKernelArg(kernel, argIndex++, Sizeof.cl_mem, Pointer.to(sceneLoader.getWorld().get()));
 
         clSetKernelArg(kernel, argIndex++, Sizeof.cl_mem, Pointer.to(sceneLoader.getBlockPalette().get()));
         clSetKernelArg(kernel, argIndex++, Sizeof.cl_mem, Pointer.to(sceneLoader.getQuadPalette().get()));

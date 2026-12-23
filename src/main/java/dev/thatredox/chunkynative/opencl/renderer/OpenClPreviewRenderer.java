@@ -52,10 +52,12 @@ public class OpenClPreviewRenderer implements Renderer {
         int[] imageData = scene.getBackBuffer().data;
 
         // Ensure the scene is loaded
-        sceneLoader.ensureLoad(manager.bufferedScene);
+        if (!sceneLoader.ensureLoad(manager.bufferedScene)) {
+            return;
+        }
 
         // Load the kernel
-        cl_kernel kernel = clCreateKernel(context.renderer.kernel, "preview", null);
+        cl_kernel kernel = clCreateKernel(context.renderer.preview, "preview", null);
 
         ClCamera camera = new ClCamera(scene, context.context);
         ClMemory buffer = new ClMemory(clCreateBuffer(context.context.context, CL_MEM_WRITE_ONLY,

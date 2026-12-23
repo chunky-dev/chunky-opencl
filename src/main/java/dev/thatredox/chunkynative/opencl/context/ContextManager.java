@@ -1,9 +1,13 @@
 package dev.thatredox.chunkynative.opencl.context;
 
 import dev.thatredox.chunkynative.opencl.renderer.ClSceneLoader;
+import dev.thatredox.chunkynative.opencl.renderer.KernelFeatures;
 import org.jocl.CLException;
 import org.jocl.cl_program;
 import se.llbit.log.Log;
+
+import java.util.HashMap;
+import java.util.Map;
 
 public class ContextManager {
     public final Device device;
@@ -43,15 +47,34 @@ public class ContextManager {
         public final cl_program simpleFilter;
 
         private Tonemap(ClContext context) {
-            this.simpleFilter = KernelLoader.loadProgram(context, "tonemap", "post_processing_filter.c");
+            this.simpleFilter = KernelLoader.loadProgram(context, "tonemap", "post_processing_filter.c", "");
         }
     }
 
     public static class Renderer {
-        public final cl_program kernel;
+        private final ClContext context;
+        private final Map<Integer, cl_program> pathTracers = new HashMap<>();
+        /** The preview only draws one sample, so there is no need for a program that is made for the scene. */
+        public final cl_program preview;
 
         private Renderer(ClContext context) {
-            this.kernel = KernelLoader.loadProgram(context, "kernel", "rayTracer.c");
+            this.context = context;
+            this.preview = load("preview.c", KernelFeatures.PREVIEW);
+        }
+
+        /**
+         * The path tracer for scenes that only need the given features. It is compiled when it is used for the first time,
+         * which can take a few seconds.
+         *
+         * @param features See {@link KernelFeatures}
+         */
+        public synchronized cl_program pathTracer(int features) {
+            return pathTracers.computeIfAbsent(features, f -> load("rayTracer.c", f));
+        }
+
+        private cl_program load(String kernelName, int features) {
+            return KernelLoader.loadProgram(context, "kernel", kernelName, "-DFEATURES=" + features);
         }
     }
+
 }

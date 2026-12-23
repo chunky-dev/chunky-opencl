@@ -76,33 +76,23 @@ typedef struct {
     bool subsurface;  // MATERIAL_FLAG_SUBSURFACE_SCATTERING
 } MaterialSample;
 
-// Sample the color of a material at the given texture coordinates. Returns false if the sampled point is fully
-// transparent. This only writes to `sample` if it returns true.
-//
-// Biome tints are not applied here because they depend on the position of the block, see Biomes.h.
-bool Material_sample(Material self, image2d_array_t atlas, float2 uv, MaterialSample* sample) {
-    float4 color;
-    if (self.flags & MATERIAL_FLAG_COLOR_TEXTURE)
-        color = Atlas_read_uv(uv.x, uv.y, self.color, self.textureSize, atlas);
-    else
-        color = colorFromArgb(self.color);
-
-    if (color.w <= EPS) {
-        return false;
+// The alpha of the color of a material at the given texture coordinates. This is what decides if a ray hits a surface, the color
+// is only needed for the closest one.
+float Material_alpha(MaterialPalette self, int material, image2d_array_t atlas, float2 uv) {
+    __global const int* data = self.palette + material;
+    if (data[0] & MATERIAL_FLAG_COLOR_TEXTURE) {
+        return Atlas_read_alpha(uv.x, uv.y, data[3], data[2], atlas);
     }
-
-    if (self.tint == TINT_CONSTANT) {
-        color.xyz *= self.tintColor;
-    }
-
-    sample->color = color;
-    return true;
+    return ((data[3] >> 24) & 0xFF) / 255.0f;
 }
 
-// Sample the color of a full block. Chunky does not discard the transparent parts of the textures of full blocks:
-// the ray hits the block and decides what to do with the alpha value. Blocks that are opaque ignore the alpha of
-// their texture. This always writes to `sample`.
-void Material_sampleBlock(Material self, image2d_array_t atlas, float2 uv, MaterialSample* sample) {
+// The color of a material at the given texture coordinates.
+//
+// Chunky does not discard the transparent parts of the textures of full blocks: the ray hits the block and decides what to do
+// with the alpha value. Full blocks that are opaque ignore the alpha of their texture.
+//
+// Biome tints are not applied here because they depend on the position of the block, see biomes.h.
+float4 Material_color(Material self, image2d_array_t atlas, float2 uv, bool fullBlock) {
     float4 color;
     if (self.flags & MATERIAL_FLAG_COLOR_TEXTURE)
         color = Atlas_read_uv(uv.x, uv.y, self.color, self.textureSize, atlas);
@@ -112,10 +102,10 @@ void Material_sampleBlock(Material self, image2d_array_t atlas, float2 uv, Mater
     if (self.tint == TINT_CONSTANT) {
         color.xyz *= self.tintColor;
     }
-    if (self.flags & MATERIAL_FLAG_OPAQUE) {
+    if (fullBlock && (self.flags & MATERIAL_FLAG_OPAQUE)) {
         color.w = 1;
     }
-    sample->color = color;
+    return color;
 }
 
 // Fill in the properties of the sample that only depend on the material.
@@ -131,10 +121,10 @@ float3 _Material_diffuseReflection(IntersectionRecord record, Random random) {
     float x1 = Random_nextFloat(random);
     float x2 = Random_nextFloat(random);
     float r = sqrt(x1);
-    float theta = 2 * M_PI_F * x2;
+    float theta = 2 * x2;
 
-    float tx = r * cos(theta);
-    float ty = r * sin(theta);
+    float tx = r * cospi(theta);
+    float ty = r * sinpi(theta);
     float tz = sqrt(1 - x1);
 
     // Transform from tangent space to world space
@@ -142,7 +132,7 @@ float3 _Material_diffuseReflection(IntersectionRecord record, Random random) {
     float ux, uy, uz;
     float vx, vy, vz;
 
-    if (fabs(record.normal.x) > 0.1) {
+    if (fabs(record.normal.x) > 0.1f) {
         xx = 0;
         xy = 1;
     } else {

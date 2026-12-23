@@ -16,64 +16,10 @@
 #include "water.h"
 #include "random.h"
 #include "fog.h"
+#include "camera.h"
 
-// Upper bounds on the number of loop iterations so that kernels always terminate.
-#define PATH_MAX_ITERATIONS 512
-#define SHADOW_MAX_ITERATIONS 128
-
-// Calculate the attenuation of light travelling from `origin` in `direction` (towards the sun) through translucent
-// geometry. The rgb components are the color tint and the w component is the fraction that is not absorbed.
-// `medium` is the block that the ray starts inside. (PathTracer.getDirectLightAttenuation)
-__attribute__((noinline))
-float4 PathTracer_directLightAttenuation(Scene scene, image2d_array_t atlas, Settings settings,
-        float3 origin, float3 direction, int medium) {
-    float4 attenuation = (float4) (1, 1, 1, 1);
-
-    Ray ray;
-    ray.origin = origin;
-    ray.direction = direction;
-    ray.material = medium;
-    ray.flags = RAY_HIDE_LIGHT;
-
-    // Like Chunky, the distance is the distance since the start of the shadow ray.
-    float distance = 0;
-
-    for (int i = 0; i < SHADOW_MAX_ITERATIONS && attenuation.w > 0; i++) {
-        ray.origin += direction * OFFSET;
-
-        IntersectionRecord record = IntersectionRecord_new();
-        MaterialSample sample;
-        Material material;
-        if (!closestIntersect(scene, atlas, ray, &record, &sample, &material)) {
-            break;
-        }
-        distance += record.distance;
-
-        float alpha = sample.color.w;
-        float mult = 1 - alpha;
-        attenuation.xyz *= sample.color.xyz * alpha + mult;
-        attenuation.w *= mult;
-
-        if (BlockPalette_isWater(scene.blockPalette, record.prevBlock)) {
-            // Light is absorbed by the water.
-            if (settings.waterVisibility == 0) {
-                attenuation.w = 0;
-            } else {
-                attenuation.w *= exp(-distance / settings.waterVisibility);
-            }
-        }
-
-        if ((settings.flags & FLAG_STRICT_DIRECT_LIGHT) &&
-                BlockPalette_ior(scene.blockPalette, record.prevBlock) != material.ior) {
-            attenuation.w = 0;
-        }
-
-        ray.origin += direction * record.distance;
-        ray.material = record.block;
-    }
-
-    return attenuation;
-}
+// An upper bound for the number of rays of a path, so that kernels always terminate.
+#define PATH_MAX_RAYS 512
 
 // The origin of a ray that is reflected at a surface. Like Chunky, the ray is moved along the direction and, for the
 // directions that are nearly tangent to the surface (which the correction of reflections that would go through the
@@ -84,7 +30,8 @@ float4 PathTracer_directLightAttenuation(Scene scene, image2d_array_t atlas, Set
 // side of the surface, and Chunky moves the ray there: it is reflected, but it finds the water again at once and goes
 // through it. The step has to be long enough for floats.
 #define WAVE_OFFSET 1.0e-3f
-float3 _PathTracer_reflectedOrigin(Material material, float3 hitPosition, float3 direction, float3 normal, float3 geomNormal, float incoming) {
+float3 _PathTracer_reflectedOrigin(Material material, float3 hitPosition, float3 direction, float3 normal, float3 geomNormal,
+        float incoming) {
     if ((material.flags & MATERIAL_FLAG_WATER) && dot(normal, geomNormal) * incoming > 0) {
         return hitPosition + normal * WAVE_OFFSET;
     }
@@ -134,341 +81,395 @@ float3 _PathTracer_transmission(float3 color, float absorption, Settings setting
     return rgbTrans;
 }
 
-// The fog on the way from the start of a path segment to the surface at `endPoint`. Returns the fraction of the light of
-// the surface that makes it through the fog and the light that the fog scatters into the ray.
+// A ray towards the sun that has to be traced. If nothing is in the way, it adds `light` to the color of the pixel.
+typedef struct {
+    float3 origin;
+    float3 direction;
+    float3 light;
+    int material;
+    bool pending;
+} ShadowRay;
+
+// The fog on the way from the start of a path segment to its end at `endPoint`. Returns the fraction of the light from the
+// end that makes it through the fog. The light of the sun that the fog scatters into the ray depends on a shadow ray from a
+// random point of the segment, which is returned in `shadowRay` (`throughput` is the weight of the segment).
 // `airDistance` is the distance through air (and water), `distance` the total length of the segment.
-__attribute__((noinline))
-void _PathTracer_segmentFog(Scene scene, image2d_array_t atlas, Settings settings, Sun sun, Random random,
-        float3 segOrigin, float3 segDirection, float airDistance, float distance, float3 endPoint,
-        float3* inscatter, float* extinction) {
-    *extinction = 1;
-    *inscatter = (float3) (0);
-    if (settings.fogMode == FOG_NONE || airDistance <= 0) {
-        return;
+float PathTracer_segmentFog(Settings settings, Sun sun, Random random, float3 segOrigin, float3 direction, float airDistance,
+        float distance, float3 endPoint, float3 throughput, ShadowRay* shadowRay) {
+    if (!HAS_FEATURE(FEATURE_FOG) || settings.fogMode == FOG_NONE || airDistance <= 0) {
+        return 1;
     }
-    // Test if the sun lights the fog at a random point of the segment, which gives the amount of inscatter.
-    float offset = Fog_sampleGroundScatterOffset(settings, random, distance, segOrigin.y, endPoint.y, segDirection.y);
-    float3 point = segOrigin + segDirection * offset;
-    float3 sunDirection = Sun_sampleDirection(sun, random);
-    float4 scatter = PathTracer_directLightAttenuation(scene, atlas, settings, point, sunDirection, 0);
-    Fog_ground(settings, airDistance, segOrigin.y, endPoint.y, segDirection.y, scatter, offset, extinction, inscatter);
+    float offset = Fog_sampleGroundScatterOffset(settings, random, distance, segOrigin.y, endPoint.y, direction.y);
+    float extinction;
+    float3 inscatter;
+    Fog_ground(settings, airDistance, segOrigin.y, endPoint.y, direction.y, (float4) (1, 1, 1, 1), offset, &extinction, &inscatter);
+    shadowRay->origin = segOrigin + direction * offset;
+    shadowRay->direction = Sun_sampleDirection(sun, random);
+    shadowRay->light = throughput * inscatter;
+    shadowRay->material = 0;
+    shadowRay->pending = true;
+    return extinction;
 }
 
-// Add the fog to the color of the sky seen by a ray.
-__attribute__((noinline))
-float3 _PathTracer_skyFog(Scene scene, image2d_array_t atlas, Settings settings, Sun sun, Random random,
-        float3 segOrigin, float3 segDirection, Ray ray, float3 sky) {
-    float4 scatter = (float4) (0);
-    if (settings.fogMode == FOG_LAYERED) {
-        float offset = Fog_sampleSkyScatterOffset(settings, random, ray.origin.y, ray.direction.y);
-        float3 point = segOrigin + segDirection * offset;
-        float3 sunDirection = Sun_sampleDirection(sun, random);
-        scatter = PathTracer_directLightAttenuation(scene, atlas, settings, point, sunDirection, 0);
-    }
-    return Fog_sky(settings, ray.direction, ray.origin.y, scatter, sky);
-}
+// The step between the seeds of the samples of a pixel.
+#define SAMPLE_SEED_STEP 7919
 
-// The fog code is large and rarely used, so it is not inlined into the path tracing loop. These wrappers skip the call
-// when there is no fog.
-void PathTracer_segmentFog(Scene scene, image2d_array_t atlas, Settings settings, Sun sun, Random random,
-        float3 segOrigin, float3 segDirection, float airDistance, float distance, float3 endPoint,
-        float3* inscatter, float* extinction) {
-    *extinction = 1;
-    *inscatter = (float3) (0);
-    if (settings.fogMode != FOG_NONE && airDistance > 0) {
-        _PathTracer_segmentFog(scene, atlas, settings, sun, random, segOrigin, segDirection, airDistance, distance,
-                endPoint, inscatter, extinction);
-    }
-}
-
-float3 PathTracer_skyFog(Scene scene, image2d_array_t atlas, Settings settings, Sun sun, Random random,
-        float3 segOrigin, float3 segDirection, Ray ray, float3 sky) {
-    if (settings.fogMode == FOG_NONE) {
-        return sky;
-    }
-    return _PathTracer_skyFog(scene, atlas, settings, sun, random, segOrigin, segDirection, ray, sky);
-}
-
-// Trace a path and return the color that arrives at the start of the ray. The ray starts inside the block
-// `ray.material` (0 is air).
-float3 PathTracer_trace(
+// Trace a number of paths for a pixel and return the sum of the colors.
+//
+// There is only one loop: every iteration traces one ray, which can be a part of the path or a ray towards the sun, and when a
+// path is finished the next one starts. A GPU runs many pixels in lockstep, so with a loop for every purpose all of them would
+// have to wait for the slowest pixel at the end of every loop.
+float3 PathTracer_render(
         Scene scene,
         image2d_array_t atlas,
         image2d_t skyTexture,
         image2d_t skyApparentTexture,
         Sun sun,
-        Settings settings,
-        Ray ray,
-        Random random
+        Camera camera,
+        int gid,
+        unsigned int seed,
+        int samples
 ) {
+    Settings settings = scene.settings;
     float3 color = (float3) (0);
-    float3 throughput = (float3) (1);
-    int depth = 0;
-    // True until the first diffuse reflection (Ray.specular).
-    bool specular = true;
-    // Rays that start far away from the world start at the world instead. The distance until there still counts.
-    float skipped = Scene_advanceToWorld(scene, &ray);
-    // The distance that the ray has travelled since its last bounce (Ray.distance).
-    float distance = skipped;
-    // The start of the current path segment (the part of the path between two bounces) and the distance that the
-    // segment travelled through air. The fog of a segment depends on them.
-    float3 segOrigin = ray.origin;
-    float3 segDirection = ray.direction;
-    float airDistance = 0;
-    bool newSegment = true;
 
-    for (int iteration = 0; iteration < PATH_MAX_ITERATIONS; iteration++) {
-        if (newSegment) {
-            segOrigin = ray.origin - ray.direction * skipped;
-            segDirection = ray.direction;
-            airDistance = skipped;
-            skipped = 0;
-            newSegment = false;
+    // The state of the current path.
+    unsigned int randomState;
+    Random random = &randomState;
+    Ray ray;
+    float3 throughput;
+    int depth;
+    // True until the first diffuse reflection (Ray.specular).
+    bool specular;
+    // The distance that the ray has travelled since its last bounce (Ray.distance), and the part of it that was in air. The fog
+    // depends on that.
+    float distance;
+    float airDistance;
+    // Is the ray that is traced a shadow ray? The path goes on with `next` after the shadow rays, or ends.
+    bool shadow;
+    float3 shadowLight;
+    Ray next;
+    bool ended;
+    ShadowRay fogRay;
+    ShadowRay sunRay;
+
+    // The number of rays of the current path, or the maximum if it is finished.
+    int rays = PATH_MAX_RAYS;
+    int sampleIndex = 0;
+
+    while (true) {
+        if (rays >= PATH_MAX_RAYS) {
+            // Start the next path.
+            if (sampleIndex >= samples) {
+                break;
+            }
+            randomState = Random_seed(seed + sampleIndex * SAMPLE_SEED_STEP, gid);
+            Random_nextState(random);
+            ray = Camera_ray(camera, gid, random);
+            // Rays that start under water start in the water block.
+            ray.material = Scene_isInWater(scene, ray.origin) ? settings.waterBlock : 0;
+            ray.flags = 0;
+            throughput = (float3) (1);
+            depth = 0;
+            specular = true;
+            // Rays that start far away from the world start at the world instead, the distance until there still counts.
+            distance = Scene_advanceToWorld(scene, &ray);
+            airDistance = distance;
+            shadow = false;
+            shadowLight = (float3) (0);
+            next = ray;
+            ended = false;
+            fogRay.pending = false;
+            sunRay.pending = false;
+            rays = 0;
+            sampleIndex++;
         }
+        rays++;
 
         // Light blocks are only visible to rays that have been diffusely reflected, and only if emitters are enabled.
         ray.flags &= ~RAY_HIDE_LIGHT;
-        if (!(settings.flags & FLAG_EMITTERS_ENABLED) || depth >= settings.rayDepth - 1 || specular) {
+        if (shadow || !(settings.flags & FLAG_EMITTERS_ENABLED) || depth >= settings.rayDepth - 1 || specular) {
             ray.flags |= RAY_HIDE_LIGHT;
         }
 
         IntersectionRecord record = IntersectionRecord_new();
         MaterialSample sample;
         Material material;
-
         bool hit = closestIntersect(scene, atlas, ray, &record, &sample, &material);
+
         if (settings.flags & FLAG_DEBUG_VIEW) {
-            if (!hit) return (float3) (0, 0, 1);
-            return (record.normal * 0.5f + 0.5f) * (0.5f + 0.5f * clamp(sample.color.w, 0.0f, 1.0f)) * fmin(1.0f, sample.color.x + sample.color.y + sample.color.z + 0.2f);
+            // The normals of what the camera sees.
+            float3 surface = sample.color.xyz;
+            return samples * (!hit ? (float3) (0, 0, 1) : (record.normal * 0.5f + 0.5f) *
+                    (0.5f + 0.5f * clamp(sample.color.w, 0.0f, 1.0f)) * fmin(1.0f, surface.x + surface.y + surface.z + 0.2f));
         }
 
-        if (!hit) {
+        if (shadow) {
+            // PathTracer.getDirectLightAttenuation
+            bool blocked = false;
+            if (hit) {
+                distance += record.distance;
+                float alpha = sample.color.w;
+                float through = 1 - alpha;
+                if (BlockPalette_isWater(scene.blockPalette, record.prevBlock)) {
+                    // Light is absorbed by the water.
+                    through *= settings.waterVisibility == 0 ? 0 : exp(-distance / settings.waterVisibility);
+                }
+                if ((settings.flags & FLAG_STRICT_DIRECT_LIGHT) &&
+                        BlockPalette_ior(scene.blockPalette, record.prevBlock) != material.ior) {
+                    through = 0;
+                }
+                shadowLight *= (sample.color.xyz * alpha + (1 - alpha)) * through;
+                blocked = through <= 0;
+                if (!blocked) {
+                    ray.origin += ray.direction * (record.distance + OFFSET);
+                    ray.material = record.block;
+                    continue;
+                }
+            }
+            if (!blocked) {
+                color += shadowLight;
+            }
+        } else if (!hit) {
+            ended = true;
+            float3 segOrigin = ray.origin - ray.direction * distance;
             if (BlockPalette_isWater(scene.blockPalette, ray.material)) {
                 // Rays that leave the water without hitting anything see nothing, except for the fog.
-                float fogExtinction;
-                float3 fogInscatter;
-                PathTracer_segmentFog(scene, atlas, settings, sun, random, segOrigin, segDirection, airDistance,
-                        distance, ray.origin, &fogInscatter, &fogExtinction);
-                color += throughput * fogInscatter;
-                break;
-            }
-            float3 sky;
-            float3 sunColor;
-            if (depth == 0) {
-                // Direct sky hit.
-                if (settings.flags & FLAG_TRANSPARENT_SKY) {
-                    break;
-                }
-                sky = Sky_lookup(skyApparentTexture, ray.direction);
-                if (Sun_intersect(sun, atlas, ray.direction, &sunColor)) {
-                    sky += sunColor;
-                }
-            } else if (specular) {
-                // Indirect sky hit - specular color.
-                sky = Sky_lookup(skyTexture, ray.direction);
-                if (Sun_intersect(sun, atlas, ray.direction, &sunColor)) {
-                    sky += sunColor;
-                }
+                PathTracer_segmentFog(settings, sun, random, segOrigin, ray.direction, airDistance, distance, ray.origin,
+                        throughput, &fogRay);
+            } else if (depth == 0 && (settings.flags & FLAG_TRANSPARENT_SKY)) {
+                // The sky is not drawn.
             } else {
-                // Indirect sky hit - diffuse color.
-                sky = Sky_lookup(skyTexture, ray.direction);
-                if ((settings.flags & FLAG_DIFFUSE_SUN) && Sun_intersectDiffuse(sun, atlas, ray.direction, &sunColor)) {
-                    sky += sunColor * sun.luminosity;
-                }
-            }
-            if (depth == 0 || specular) {
-                sky = PathTracer_skyFog(scene, atlas, settings, sun, random, segOrigin, segDirection, ray, sky);
-            }
-            float fogExtinction;
-            float3 fogInscatter;
-            PathTracer_segmentFog(scene, atlas, settings, sun, random, segOrigin, segDirection, airDistance, distance,
-                    ray.origin, &fogInscatter, &fogExtinction);
-            color += throughput * (sky * fogExtinction + fogInscatter);
-            break;
-        }
-
-        float3 hitPosition = ray.origin + ray.direction * record.distance;
-        int prevBlock = record.prevBlock;
-        int curBlock = record.block;
-        distance += record.distance;
-        if (BlockPalette_isAir(scene.blockPalette, prevBlock) || BlockPalette_isWater(scene.blockPalette, prevBlock)) {
-            airDistance = distance;
-        }
-
-        float3 albedo = sample.color.xyz;
-        float alpha = sample.color.w;
-
-        float pSpecular = sample.specular;
-        float pDiffuse = alpha;
-        float pAbsorb = alpha;
-        if (settings.flags & FLAG_FANCIER_TRANSLUCENCY) {
-            float maxColor = fmax(albedo.x, fmax(albedo.y, albedo.z));
-            pDiffuse = 1 - pow(1 - alpha, maxColor);
-            pAbsorb = 1 - (1 - alpha) / (1 - pDiffuse + EPS);
-        }
-
-        float n1 = BlockPalette_ior(scene.blockPalette, prevBlock);
-        float n2 = material.ior;
-
-        if (alpha + pSpecular < EPS && n1 == n2) {
-            // Transmission without refraction. This can happen when the ray passes through a transparent material into
-            // another. It can also happen for example when passing through a transparent part of an otherwise solid
-            // object. This is not a scattering event.
-            ray.origin = hitPosition;
-            ray.material = curBlock;
-            continue;
-        }
-
-        if (depth + 1 >= settings.rayDepth) {
-            if (depth == 0) {
-                // The surface is not shaded, but the fog in front of it still scatters light. (Chunky ignores this for
-                // all rays but the first.)
-                float fogExtinction;
-                float3 fogInscatter;
-                PathTracer_segmentFog(scene, atlas, settings, sun, random, segOrigin, segDirection, distance, distance,
-                        hitPosition, &fogInscatter, &fogExtinction);
-                color += throughput * fogInscatter;
-            }
-            break;
-        }
-        depth++;
-
-        {
-            // Fog between the start of this path segment and the surface.
-            float fogExtinction;
-            float3 fogInscatter;
-            PathTracer_segmentFog(scene, atlas, settings, sun, random, segOrigin, segDirection, airDistance, distance,
-                    hitPosition, &fogInscatter, &fogExtinction);
-            color += throughput * fogInscatter;
-            throughput *= fogExtinction;
-            newSegment = true;
-        }
-
-        if (BlockPalette_isWater(scene.blockPalette, prevBlock)) {
-            // The ray travelled through water: render the water fog effect.
-            if (settings.waterVisibility == 0) {
-                break;
-            }
-            throughput *= exp(-distance / settings.waterVisibility);
-        }
-        distance = 0;
-
-        // Like Chunky, use the normal that the hit function reports even if it is not facing the ray (for example when a
-        // ray hits the inside of a box). Directions that end up on the wrong side of the surface are corrected below
-        // using the normal of the real surface (the shading normal can be different, for example on waves).
-        float3 hitNormal = record.normal;
-        float3 geomNormal = record.geomNormal;
-        float3 normal = hitNormal;
-        float incoming = dot(geomNormal, ray.direction);
-
-        float pMetal = sample.metalness;
-        bool doMetal = pMetal > EPS && Random_nextFloat(random) < pMetal;
-        if (doMetal || (pSpecular > EPS && Random_nextFloat(random) < pSpecular)) {
-            // Specular reflection. Metals tint the reflection with the albedo.
-            float3 direction = _Material_specularReflection(record, sample, ray, random);
-            if (doMetal) {
-                throughput *= albedo;
-            }
-            ray.direction = direction;
-            ray.origin = _PathTracer_reflectedOrigin(material, hitPosition, direction, hitNormal, geomNormal, incoming);
-            // The ray bounced back into the medium it came from.
-            ray.material = prevBlock;
-        } else if (Random_nextFloat(random) < pDiffuse) {
-            // Diffuse reflection.
-            if ((settings.flags & FLAG_EMITTERS_ENABLED) && sample.emittance > EPS) {
-                // Quadratic emittance mapping, so a pixel that's 50% darker will emit only 25% as much light.
-                color += throughput * albedo * albedo * (sample.emittance * settings.emitterIntensity);
-            }
-
-            if (settings.flags & FLAG_SUN_SAMPLING) {
-                // Next event estimation: sample the sun directly.
-                float3 sunDirection = Sun_sampleDirection(sun, random);
-                float cosine = dot(sunDirection, normal);
-                bool frontLight = cosine > 0;
-                // Materials with subsurface scattering are also lit from behind, on a part of the samples.
-                if (frontLight || (sample.subsurface && Random_nextFloat(random) < SUBSURFACE_PROBABILITY)) {
-                    float3 lightOrigin = frontLight ? hitPosition : hitPosition - normal * OFFSET;
-                    float4 attenuation = PathTracer_directLightAttenuation(
-                            scene, atlas, settings, lightOrigin, sunDirection, prevBlock);
-                    if (attenuation.w > 0) {
-                        float mult = fabs(cosine);
-                        if (settings.flags & FLAG_SUN_LUMINOSITY) {
-                            mult /= sun.luminosity;
-                        }
-                        float3 direct = attenuation.xyz * (attenuation.w * mult);
-                        color += throughput * albedo * direct * sun.emittance;
+                float3 sky;
+                float3 sunColor;
+                if (depth == 0 || specular) {
+                    // The sky as the camera sees it, or in a reflection.
+                    sky = Sky_lookup(depth == 0 ? skyApparentTexture : skyTexture, ray.direction);
+                    if (Sun_intersect(sun, atlas, ray.direction, &sunColor)) {
+                        sky += sunColor;
                     }
-                }
-            }
-
-            throughput *= albedo;
-            float3 direction = _Material_diffuseReflection(record, random);
-            if (signbit(dot(geomNormal, direction)) == signbit(incoming)) {
-                // The new direction goes through the surface. Make it tangent to the surface, on the side of the ray.
-                float factor = (incoming > 0 ? -EPS : EPS) - dot(direction, geomNormal);
-                direction = normalize(direction + factor * geomNormal);
-            }
-            ray.direction = direction;
-            ray.origin = hitPosition + direction * OFFSET;
-            ray.material = prevBlock;
-            specular = false;
-        } else if (n1 != n2) {
-            // Refraction (and Fresnel reflection) at the boundary between two materials.
-            bool doRefraction = (material.flags & MATERIAL_FLAG_REFRACTIVE) ||
-                    (BlockPalette_mediumFlags(scene.blockPalette, prevBlock) & BLOCK_MEDIUM_REFRACTIVE);
-
-            float n1n2 = n1 / n2;
-            float cosTheta = -dot(hitNormal, ray.direction);
-            float radicand = 1 - n1n2 * n1n2 * (1 - cosTheta * cosTheta);
-            if (doRefraction && radicand < EPS) {
-                // Total internal reflection.
-                float3 direction = _Material_specularReflection(record, sample, ray, random);
-                ray.direction = direction;
-                ray.origin = _PathTracer_reflectedOrigin(material, hitPosition, direction, hitNormal, geomNormal, incoming);
-                ray.material = prevBlock;
-            } else {
-                // Angle-dependent reflectance using the Fresnel equation approximation (Schlick).
-                float a = n1n2 - 1;
-                float b = n1n2 + 1;
-                float R0 = a * a / (b * b);
-                float c = 1 - cosTheta;
-                float Rtheta = R0 + (1 - R0) * c * c * c * c * c;
-
-                if (Random_nextFloat(random) < Rtheta) {
-                    float3 direction = _Material_specularReflection(record, sample, ray, random);
-                    ray.direction = direction;
-                    ray.origin = _PathTracer_reflectedOrigin(material, hitPosition, direction, hitNormal, geomNormal, incoming);
-                    ray.material = prevBlock;
                 } else {
-                    float3 direction = ray.direction;
-                    float3 origin = hitPosition;
-                    if (doRefraction) {
-                        float t2 = sqrt(radicand);
-                        if (cosTheta > 0) {
-                            direction = n1n2 * ray.direction + (n1n2 * cosTheta - t2) * hitNormal;
-                        } else {
-                            direction = n1n2 * ray.direction - (-n1n2 * cosTheta - t2) * hitNormal;
-                        }
-                        direction = normalize(direction);
-
-                        // Make sure that the refracted ray is on the other side of the surface than it came from.
-                        if (signbit(dot(geomNormal, direction)) != signbit(incoming)) {
-                            float factor = (incoming > 0 ? -EPS : EPS) - dot(direction, geomNormal);
-                            direction = normalize(direction + factor * geomNormal);
-                        }
-                        origin = hitPosition + direction * OFFSET;
+                    // The sky as a source of light.
+                    sky = Sky_lookup(skyTexture, ray.direction);
+                    if ((settings.flags & FLAG_DIFFUSE_SUN) && Sun_intersectDiffuse(sun, atlas, ray.direction, &sunColor)) {
+                        sky += sunColor * sun.luminosity;
                     }
-                    throughput *= _PathTracer_transmission(albedo, pAbsorb, settings);
-                    ray.direction = direction;
-                    ray.origin = origin;
-                    ray.material = curBlock;
                 }
+                float3 scattered = (float3) (0);
+                if (HAS_FEATURE(FEATURE_FOG) && settings.fogMode != FOG_NONE && (depth == 0 || specular)) {
+                    if (settings.fogMode == FOG_LAYERED) {
+                        float offset = Fog_sampleSkyScatterOffset(settings, random, ray.origin.y, ray.direction.y);
+                        sunRay.origin = segOrigin + ray.direction * offset;
+                        sunRay.direction = Sun_sampleDirection(sun, random);
+                        sunRay.material = 0;
+                        sunRay.pending = true;
+                        // The part of the light that the fog scatters.
+                        scattered = Fog_sky(settings, ray.direction, ray.origin.y, (float4) (1, 1, 1, 1), (float3) (0));
+                    }
+                    sky = Fog_sky(settings, ray.direction, ray.origin.y, (float4) (0), sky);
+                }
+                float extinction = PathTracer_segmentFog(settings, sun, random, segOrigin, ray.direction, airDistance,
+                        distance, ray.origin, throughput, &fogRay);
+                color += throughput * sky * extinction;
+                sunRay.light = throughput * scattered * extinction;
             }
         } else {
-            // Transmission without refraction.
-            throughput *= _PathTracer_transmission(albedo, pAbsorb, settings);
-            ray.origin = hitPosition + ray.direction * OFFSET;
-            ray.material = curBlock;
+            float3 hitPosition = ray.origin + ray.direction * record.distance;
+            int prevBlock = record.prevBlock;
+            int curBlock = record.block;
+            distance += record.distance;
+            if (BlockPalette_isAir(scene.blockPalette, prevBlock) || BlockPalette_isWater(scene.blockPalette, prevBlock)) {
+                airDistance = distance;
+            }
+
+            float3 albedo = sample.color.xyz;
+            float alpha = sample.color.w;
+
+            float pSpecular = sample.specular;
+            float pDiffuse = alpha;
+            float pAbsorb = alpha;
+            if (settings.flags & FLAG_FANCIER_TRANSLUCENCY) {
+                float maxColor = fmax(albedo.x, fmax(albedo.y, albedo.z));
+                pDiffuse = 1 - pow(1 - alpha, maxColor);
+                pAbsorb = 1 - (1 - alpha) / (1 - pDiffuse + EPS);
+            }
+
+            float n1 = BlockPalette_ior(scene.blockPalette, prevBlock);
+            float n2 = material.ior;
+
+            if (alpha + pSpecular < EPS && n1 == n2) {
+                // Transmission without refraction. This can happen when the ray passes through a transparent material into
+                // another. It can also happen for example when passing through a transparent part of an otherwise solid
+                // object. This is not a scattering event.
+                ray.origin = hitPosition;
+                ray.material = curBlock;
+                continue;
+            }
+
+            float3 segOrigin = hitPosition - ray.direction * distance;
+            if (depth + 1 >= settings.rayDepth) {
+                // The surface is not shaded, but the fog in front of it still scatters light. (Chunky ignores this for all rays
+                // but the first.)
+                if (depth == 0) {
+                    PathTracer_segmentFog(settings, sun, random, segOrigin, ray.direction, distance, distance, hitPosition,
+                            throughput, &fogRay);
+                }
+                ended = true;
+            } else {
+                depth++;
+
+                // Fog between the start of this path segment and the surface.
+                throughput *= PathTracer_segmentFog(settings, sun, random, segOrigin, ray.direction, airDistance, distance,
+                        hitPosition, throughput, &fogRay);
+                airDistance = 0;
+
+                if (BlockPalette_isWater(scene.blockPalette, prevBlock)) {
+                    // The ray travelled through water: render the water fog effect.
+                    throughput *= settings.waterVisibility == 0 ? 0 : exp(-distance / settings.waterVisibility);
+                }
+
+                // Like Chunky, use the normal that the hit function reports even if it is not facing the ray (for example when a
+                // ray hits the inside of a box). Directions that end up on the wrong side of the surface are corrected below
+                // using the normal of the real surface (the shading normal can be different, for example on waves).
+                float3 hitNormal = record.normal;
+                float3 geomNormal = record.geomNormal;
+                float3 normal = hitNormal;
+                float incoming = dot(geomNormal, ray.direction);
+
+                float pMetal = sample.metalness;
+                bool doMetal = pMetal > EPS && Random_nextFloat(random) < pMetal;
+                if (doMetal || (pSpecular > EPS && Random_nextFloat(random) < pSpecular)) {
+                    // Specular reflection. Metals tint the reflection with the albedo.
+                    float3 direction = _Material_specularReflection(record, sample, ray, random);
+                    if (doMetal) {
+                        throughput *= albedo;
+                    }
+                    ray.direction = direction;
+                    ray.origin = _PathTracer_reflectedOrigin(material, hitPosition, direction, hitNormal, geomNormal,
+                            incoming);
+                    // The ray bounced back into the medium it came from.
+                    ray.material = prevBlock;
+                } else if (Random_nextFloat(random) < pDiffuse) {
+                    // Diffuse reflection.
+                    if ((settings.flags & FLAG_EMITTERS_ENABLED) && sample.emittance > EPS) {
+                        // Quadratic emittance mapping, so a pixel that's 50% darker will emit only 25% as much light.
+                        color += throughput * albedo * albedo * (sample.emittance * settings.emitterIntensity);
+                    }
+
+                    if (settings.flags & FLAG_SUN_SAMPLING) {
+                        // Next event estimation: sample the sun directly.
+                        float3 sunDirection = Sun_sampleDirection(sun, random);
+                        float cosine = dot(sunDirection, normal);
+                        bool frontLight = cosine > 0;
+                        // Materials with subsurface scattering are also lit from behind, on a part of the samples.
+                        if (frontLight || (sample.subsurface && Random_nextFloat(random) < SUBSURFACE_PROBABILITY)) {
+                            float mult = fabs(cosine);
+                            if (settings.flags & FLAG_SUN_LUMINOSITY) {
+                                mult /= sun.luminosity;
+                            }
+                            sunRay.origin = frontLight ? hitPosition : hitPosition - normal * OFFSET;
+                            sunRay.direction = sunDirection;
+                            sunRay.light = throughput * albedo * sun.emittance * mult;
+                            sunRay.material = prevBlock;
+                            sunRay.pending = true;
+                        }
+                    }
+
+                    throughput *= albedo;
+                    float3 direction = _Material_diffuseReflection(record, random);
+                    if (signbit(dot(geomNormal, direction)) == signbit(incoming)) {
+                        // The new direction goes through the surface. Make it tangent to the surface, on the side of the ray.
+                        float factor = (incoming > 0 ? -EPS : EPS) - dot(direction, geomNormal);
+                        direction = normalize(direction + factor * geomNormal);
+                    }
+                    ray.direction = direction;
+                    ray.origin = hitPosition + direction * OFFSET;
+                    ray.material = prevBlock;
+                    specular = false;
+                } else if (n1 != n2) {
+                    // Refraction (and Fresnel reflection) at the boundary between two materials.
+                    bool doRefraction = (material.flags & MATERIAL_FLAG_REFRACTIVE) ||
+                            (BlockPalette_mediumFlags(scene.blockPalette, prevBlock) & BLOCK_MEDIUM_REFRACTIVE);
+
+                    float n1n2 = n1 / n2;
+                    float cosTheta = -dot(hitNormal, ray.direction);
+                    float radicand = 1 - n1n2 * n1n2 * (1 - cosTheta * cosTheta);
+                    if (doRefraction && radicand < EPS) {
+                        // Total internal reflection.
+                        float3 direction = _Material_specularReflection(record, sample, ray, random);
+                        ray.direction = direction;
+                        ray.origin = _PathTracer_reflectedOrigin(material, hitPosition, direction, hitNormal, geomNormal,
+                                incoming);
+                        ray.material = prevBlock;
+                    } else {
+                        // Angle-dependent reflectance using the Fresnel equation approximation (Schlick).
+                        float a = n1n2 - 1;
+                        float b = n1n2 + 1;
+                        float R0 = a * a / (b * b);
+                        float c = 1 - cosTheta;
+                        float Rtheta = R0 + (1 - R0) * c * c * c * c * c;
+
+                        if (Random_nextFloat(random) < Rtheta) {
+                            float3 direction = _Material_specularReflection(record, sample, ray, random);
+                            ray.direction = direction;
+                            ray.origin = _PathTracer_reflectedOrigin(material, hitPosition, direction, hitNormal, geomNormal,
+                                    incoming);
+                            ray.material = prevBlock;
+                        } else {
+                            float3 direction = ray.direction;
+                            float3 origin = hitPosition;
+                            if (doRefraction) {
+                                float t2 = sqrt(radicand);
+                                if (cosTheta > 0) {
+                                    direction = n1n2 * ray.direction + (n1n2 * cosTheta - t2) * hitNormal;
+                                } else {
+                                    direction = n1n2 * ray.direction - (-n1n2 * cosTheta - t2) * hitNormal;
+                                }
+                                direction = normalize(direction);
+
+                                // Make sure that the refracted ray is on the other side of the surface than it came from.
+                                if (signbit(dot(geomNormal, direction)) != signbit(incoming)) {
+                                    float factor = (incoming > 0 ? -EPS : EPS) - dot(direction, geomNormal);
+                                    direction = normalize(direction + factor * geomNormal);
+                                }
+                                origin = hitPosition + direction * OFFSET;
+                            }
+                            throughput *= _PathTracer_transmission(albedo, pAbsorb, settings);
+                            ray.direction = direction;
+                            ray.origin = origin;
+                            ray.material = curBlock;
+                        }
+                    }
+                } else {
+                    // Transmission without refraction.
+                    throughput *= _PathTracer_transmission(albedo, pAbsorb, settings);
+                    ray.origin = hitPosition + ray.direction * OFFSET;
+                    ray.material = curBlock;
+                }
+                next = ray;
+            }
+        }
+
+        // The next ray.
+        distance = 0;
+        shadow = true;
+        if (HAS_FEATURE(FEATURE_FOG) && fogRay.pending) {
+            ray.origin = fogRay.origin + fogRay.direction * OFFSET;
+            ray.direction = fogRay.direction;
+            ray.material = fogRay.material;
+            shadowLight = fogRay.light;
+            fogRay.pending = false;
+        } else if (sunRay.pending) {
+            ray.origin = sunRay.origin + sunRay.direction * OFFSET;
+            ray.direction = sunRay.direction;
+            ray.material = sunRay.material;
+            shadowLight = sunRay.light;
+            sunRay.pending = false;
+        } else if (ended) {
+            rays = PATH_MAX_RAYS;
+        } else {
+            ray = next;
+            shadow = false;
         }
     }
 

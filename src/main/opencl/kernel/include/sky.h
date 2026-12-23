@@ -105,10 +105,10 @@ float3 Sun_sampleDirection(Sun self, Random random) {
 
     float cos_a = 1 - x1 + x1 * self.radiusCos;
     float sin_a = sqrt(fmax(0.0f, 1 - cos_a * cos_a));
-    float phi = 2 * M_PI_F * x2;
+    float phi = 2 * x2;
 
-    float3 u = self.su * (cos(phi) * sin_a);
-    float3 v = self.sv * (sin(phi) * sin_a);
+    float3 u = self.su * (cospi(phi) * sin_a);
+    float3 v = self.sv * (sinpi(phi) * sin_a);
     float3 w = self.sw * cos_a;
 
     return normalize(u + v + w);

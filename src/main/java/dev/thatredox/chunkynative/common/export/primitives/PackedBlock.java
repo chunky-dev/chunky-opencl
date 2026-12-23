@@ -3,6 +3,7 @@ package dev.thatredox.chunkynative.common.export.primitives;
 import dev.thatredox.chunkynative.common.export.texture.AbstractTextureLoader;
 import dev.thatredox.chunkynative.common.export.Packer;
 import dev.thatredox.chunkynative.common.export.ResourcePalette;
+import dev.thatredox.chunkynative.common.export.WorldTree;
 import dev.thatredox.chunkynative.common.export.models.PackedAabbModel;
 import dev.thatredox.chunkynative.common.export.models.PackedQuadModel;
 import dev.thatredox.chunkynative.common.export.models.SpecialBlockModel;
@@ -18,6 +19,7 @@ import se.llbit.chunky.model.AABBModel;
 import se.llbit.chunky.model.QuadModel;
 import se.llbit.chunky.model.Tint;
 import se.llbit.chunky.resources.Texture;
+import se.llbit.math.Ray;
 
 import java.util.Arrays;
 import java.util.HashMap;
@@ -45,6 +47,8 @@ public class PackedBlock implements Packer {
     public final int enterMaterial;
     public final int exitMaterial;
     public final int boundaryMaterial;
+    /** The flags of the cells of the world with this block, see {@link WorldTree}. */
+    private final int cellFlags;
 
     /**
      * @param mediumClass Two blocks with the same medium class are the same material for the purpose of path
@@ -65,6 +69,7 @@ public class PackedBlock implements Packer {
         int enter = 0;
         int exit = 0;
         int boundary = 0;
+        int cellFlags = 0;
 
         SpecialBlockModel specialModel = SpecialBlockModel.of(block);
         if (hideUnknownBlocks && block instanceof UnknownBlock) {
@@ -79,6 +84,7 @@ public class PackedBlock implements Packer {
             enter = materialPalette.put(PackedMaterial.water(block, false, false));
             exit = materialPalette.put(PackedMaterial.water(block, true, false));
             boundary = materialPalette.put(PackedMaterial.water(block, true, true));
+            if (((Water) block).isFullBlock()) cellFlags |= WorldTree.CELL_WATER_FULL;
         } else if (block instanceof Lava && !((Lava) block).isFullBlock()) {
             // Lava that is not a full block has the shape of water. Full blocks are normal cubes.
             modelType = 6;
@@ -108,10 +114,22 @@ public class PackedBlock implements Packer {
         } else {
             modelType = 1;
             modelPointer = materialPalette.put(new PackedMaterial(block, Tint.NONE, textureLoader));
+            // Nothing happens to a ray where the texture is transparent, unless it could be reflected there.
+            if (!block.opaque && block.specular < Ray.EPSILON) cellFlags |= WorldTree.CELL_SEE_THROUGH;
         }
         this.enterMaterial = enter;
         this.exitMaterial = exit;
         this.boundaryMaterial = boundary;
+        this.cellFlags = cellFlags;
+    }
+
+    /**
+     * What the {@link WorldTree} has to know about this block.
+     *
+     * @param pointer The pointer to this block in the palette
+     */
+    public WorldTree.Block inWorld(int pointer) {
+        return new WorldTree.Block(pointer, modelType, mediumClass, cellFlags);
     }
 
     /**

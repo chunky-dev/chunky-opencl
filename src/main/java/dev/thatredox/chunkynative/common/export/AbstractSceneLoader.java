@@ -32,8 +32,8 @@ public abstract class AbstractSceneLoader {
     protected WeakReference<BVH> prevActorBvh = new WeakReference<>(null, null);
     protected WeakReference<Octree.OctreeImplementation> prevOctree = new WeakReference<>(null, null);
     protected WeakReference<Octree.OctreeImplementation> prevWaterOctree = new WeakReference<>(null, null);
-    /** Maps the blocks in Chunky's block palette to pointers into the packed block palette. */
-    protected int[] blockMapping = null;
+    /** The blocks in Chunky's block palette, as they are in the world. */
+    private WorldTree.Block[] worldBlocks = null;
     /** The block that rays that start under water are in. */
     protected int waterBlock = 0;
 
@@ -121,18 +121,19 @@ public abstract class AbstractSceneLoader {
             texturePalette.build();
         }
 
-        int[] blockMapping = this.blockMapping;
+        boolean blocksChanged = false;
         int[] packedWorldBvh;
         int[] packedActorBvh;
 
         if (needTextureLoad) {
             List<Block> blocks = scene.getPalette().getPalette();
             int[] mediumClasses = PackedBlock.mediumClasses(blocks);
-            blockMapping = new int[blocks.size()];
+            WorldTree.Block[] worldBlocks = new WorldTree.Block[blocks.size()];
             hideUnknownBlocks = scene.getHideUnknownBlocks();
-            for (int i = 0; i < blockMapping.length; i++) {
-                blockMapping[i] = blockPalette.put(new PackedBlock(
-                        blocks.get(i), mediumClasses[i], hideUnknownBlocks, texturePalette, materialPalette, aabbPalette, quadPalette));
+            for (int i = 0; i < worldBlocks.length; i++) {
+                PackedBlock block = new PackedBlock(
+                        blocks.get(i), mediumClasses[i], hideUnknownBlocks, texturePalette, materialPalette, aabbPalette, quadPalette);
+                worldBlocks[i] = block.inWorld(blockPalette.put(block));
             }
             // The block of the water plane and of the water that rays start in. This is the water block of the scene's
             // palette (what Chunky's PreviewRayTracer uses for the plane), not Water.INSTANCE: the palette's block has
@@ -166,34 +167,24 @@ public abstract class AbstractSceneLoader {
             this.trigPalette = trigPalette;
             this.worldBvh = packedWorldBvh;
             this.actorBvh = packedActorBvh;
-            this.blockMapping = blockMapping;
+            blocksChanged = !Arrays.equals(this.worldBlocks, worldBlocks);
+            this.worldBlocks = worldBlocks;
             this.waterBlock = newWaterBlock;
         }
 
-        // Need to reload the octrees
-        Octree.OctreeImplementation impl = scene.getWorldOctree().getImplementation();
-        if (resetReason == ResetReason.SCENE_LOADED || prevOctree.get() != impl) {
-            prevOctree = new WeakReference<>(impl, null);
-            if (impl instanceof PackedOctree) {
-                assert blockMapping != null;
-                if (!loadOctree(((PackedOctree) impl).treeData, impl.getDepth(), blockMapping, blockPalette, false))
-                    return false;
-            } else {
-                Log.error("Octree implementation must be PACKED");
+        // The world does not have to be loaded again for most changes of materials or entities.
+        Octree.OctreeImplementation octree = scene.getWorldOctree().getImplementation();
+        Octree.OctreeImplementation waterOctree = scene.getWaterOctree().getImplementation();
+        if (resetReason == ResetReason.SCENE_LOADED || blocksChanged ||
+                prevOctree.get() != octree || prevWaterOctree.get() != waterOctree) {
+            if (!(octree instanceof PackedOctree && waterOctree instanceof PackedOctree)) {
+                Log.error("The OpenCL renderer only works with the PACKED octree implementation (Chunky's default).");
                 return false;
             }
-        }
-        Octree.OctreeImplementation waterImpl = scene.getWaterOctree().getImplementation();
-        if (resetReason == ResetReason.SCENE_LOADED || prevWaterOctree.get() != waterImpl) {
-            prevWaterOctree = new WeakReference<>(waterImpl, null);
-            if (waterImpl instanceof PackedOctree) {
-                assert blockMapping != null;
-                if (!loadOctree(((PackedOctree) waterImpl).treeData, waterImpl.getDepth(), blockMapping, blockPalette, true))
-                    return false;
-            } else {
-                Log.error("Octree implementation must be PACKED");
-                return false;
-            }
+            loadWorld(WorldTree.pack(((PackedOctree) octree).treeData, octree.getDepth(),
+                    ((PackedOctree) waterOctree).treeData, waterOctree.getDepth(), this.worldBlocks));
+            prevOctree = new WeakReference<>(octree, null);
+            prevWaterOctree = new WeakReference<>(waterOctree, null);
         }
 
         // Biome colors only depend on the chunks that are loaded and on a setting, so they are not reloaded unless
@@ -235,9 +226,9 @@ public abstract class AbstractSceneLoader {
     }
 
     /**
-     * @param water True to load the octree that contains the water, false for the octree with the other blocks.
+     * @param world The blocks and the water of the scene, see {@link WorldTree}.
      */
-    protected abstract boolean loadOctree(int[] octree, int depth, int[] blockMapping, ResourcePalette<PackedBlock> blockPalette, boolean water);
+    protected abstract void loadWorld(int[] world);
 
     protected abstract AbstractTextureLoader createTextureLoader();
     protected abstract ResourcePalette<PackedBlock> createBlockPalette();

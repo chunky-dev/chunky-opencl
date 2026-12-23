@@ -48,9 +48,10 @@ public class ClContext {
      *
      * @param sourceReader  Function to read source files from filenames.
      * @param kernelName    Kernel entrypoint filename.
+     * @param options       Options for the compiler, for example macros.
      * @return OpenCL program.
      */
-    public cl_program loadProgram(Function<String, String> sourceReader, String kernelName) {
+    public cl_program loadProgram(Function<String, String> sourceReader, String kernelName, String options) {
         // Load kernel
         String kernel = sourceReader.apply(kernelName);
         cl_program kernelProgram = clCreateProgramWithSource(context, 1, new String[] { kernel },
@@ -88,7 +89,8 @@ public class ClContext {
         CL.setExceptionsEnabled(false);
         int code;
         try {
-            code = clCompileProgram(kernelProgram, 1, deviceArray, "-cl-std=CL1.2 -Werror",
+            // The default is OpenCL C 1.2. Warnings are not errors: every compiler has different ones.
+            code = clCompileProgram(kernelProgram, 1, deviceArray, options,
                     includePrograms.length, includePrograms, includeNames, null, null);
         } finally {
             CL.setExceptionsEnabled(true);

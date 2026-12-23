@@ -78,35 +78,6 @@ float AABB_exit(AABB self, float3 origin, float3 invDir, int* axis) {
     return fmin(tmaxs.x, fmin(tmaxs.y, tmaxs.z));
 }
 
-// Chunky finds the cell behind the face that a ray leaves a cell through by moving the ray a little bit past that face.
-// Floats cannot always do that: far away from the origin they are further apart than the step (at 512 they are 6e-5
-// apart and a step of OFFSET along the ray is less than that along most axes), so the ray never leaves the cell and
-// the walk gives up. These two functions give the coordinate of the cell behind the face along the axis that the ray
-// leaves through, and move a cell that was found from the position of the ray there if it is stuck in the old cell.
-// `box` is the cell that the ray leaves.
-int AABB_coordinateBehind(AABB box, float3 direction, int axis) {
-    if (axis == 0) {
-        return direction.x > 0 ? (int) box.xmax : (int) box.xmin - 1;
-    } else if (axis == 1) {
-        return direction.y > 0 ? (int) box.ymax : (int) box.ymin - 1;
-    } else {
-        return direction.z > 0 ? (int) box.zmax : (int) box.zmin - 1;
-    }
-}
-
-// Moves a cell that was found from the position of a ray to the cell behind the face, if it is not already there or
-// further along. `value` is the coordinate that AABB_coordinateBehind gave, `axis` -1 does nothing.
-int3 int3_advance(int3 cell, int axis, int value, float3 direction) {
-    if (axis == 0) {
-        cell.x = direction.x > 0 ? max(cell.x, value) : min(cell.x, value);
-    } else if (axis == 1) {
-        cell.y = direction.y > 0 ? max(cell.y, value) : min(cell.y, value);
-    } else if (axis == 2) {
-        cell.z = direction.z > 0 ? max(cell.z, value) : min(cell.z, value);
-    }
-    return cell;
-}
-
 // Test for an intersection and calculate the normal and UV. The texture is on the faces like Chunky's TexturedBlockModel
 // has it on a full block. Returns false if there is no intersection that is closer than the one in `record`.
 bool AABB_full_intersect(AABB self, Ray ray, IntersectionRecord* record) {
@@ -163,205 +134,94 @@ bool AABB_full_intersect(AABB self, Ray ray, IntersectionRecord* record) {
     return true;
 }
 
-// Test for an intersection and calculate the normal and UV. Uses full block uv mapping.
-// Like Chunky, this hits the nearest face that the ray crosses ahead of its origin, so a ray that starts inside of the
-// box (for example because it just left a neighboring block) hits the inside of the face that it leaves the box
-// through.
-bool AABB_full_intersect_map_2(AABB self, Ray ray, IntersectionRecord* record) {
-    float3 minVals = (float3) (self.xmin, self.ymin, self.zmin);
-    float3 maxVals = (float3) (self.xmax, self.ymax, self.zmax);
+// The texture coordinates of a point on a face of a full block. `low` is the face with the lower coordinate on the axis.
+float2 Cube_texCoord(int axis, bool low, float3 point) {
+    if (axis == 0) {
+        return (float2) (low ? point.z : 1 - point.z, point.y);
+    } else if (axis == 1) {
+        return (float2) (point.x, low ? point.z : 1 - point.z);
+    } else {
+        return (float2) (low ? 1 - point.x : point.x, point.y);
+    }
+}
 
-    float3 t1s = (minVals - ray.origin) / ray.direction;
-    float3 t2s = (maxVals - ray.origin) / ray.direction;
+#define TEX_AABB_SIZE 13
 
+// Intersect a box of a block model (see PackedAabb.java). The ray is relative to the block.
+//
+// Like in Chunky, a ray hits the nearest face that it crosses ahead of its origin, so a ray that starts inside of the box (for
+// example because it just left a neighboring block) hits the inside of the face that it leaves the box through.
+bool TexturedAABB_intersect(__global const int* box, image2d_array_t atlas, MaterialPalette materialPalette, Ray ray, IntersectionRecord* record) {
+    float3 t1s = ((float3) (as_float(box[0]), as_float(box[2]), as_float(box[4])) - ray.origin) / ray.direction;
+    float3 t2s = ((float3) (as_float(box[1]), as_float(box[3]), as_float(box[5])) - ray.origin) / ray.direction;
     float3 tmins = fmin(t1s, t2s);
     float3 tmaxs = fmax(t1s, t2s);
-
     float tmin = fmax(tmins.x, fmax(tmins.y, tmins.z));
     float tmax = fmin(tmaxs.x, fmin(tmaxs.y, tmaxs.z));
-
-    // No intersection
-    if (tmax < tmin) {
+    bool inside = tmin < -EPS;
+    float t = inside ? tmax : tmin;
+    if (tmax < tmin || t < -EPS || t >= record->distance) {
         return false;
     }
 
-    // The ray starts inside of the box: it hits the face it exits through.
-    float t = tmin;
-    if (tmin < -EPS) {
-        t = tmax;
-        if (t < -EPS) {
-            return false;
-        }
-    }
+    // The face: north, east, south, west, top, bottom.
+    float3 ts = inside ? tmaxs : tmins;
+    int axis = ts.z == t ? 2 : ts.y == t ? 1 : 0;
+    bool low = ((axis == 0 ? ray.direction.x : axis == 1 ? ray.direction.y : ray.direction.z) > 0) != inside;
+    int face = axis == 2 ? (low ? 0 : 2) : axis == 0 ? (low ? 3 : 1) : (low ? 5 : 4);
 
-    // Intersection too far
-    if (t >= record->distance) {
+    // How the texture is turned, or that there is no face.
+    int mapping = box[6] >> (face * 4);
+    if (mapping & 0b1000) {
         return false;
     }
+    float2 texCoord = Cube_texCoord(axis, low, ray.origin + t * ray.direction);
+    if (mapping & 0b0100) {
+        texCoord.x = 1 - texCoord.x;
+    }
+    if (mapping & 0b0010) {
+        texCoord.y = 1 - texCoord.y;
+    }
+    if (mapping & 0b0001) {
+        texCoord = texCoord.yx;
+    }
 
+    int material = box[7 + face];
+    if (Material_alpha(materialPalette, material, atlas, texCoord) <= EPS) {
+        return false;
+    }
+    float side = low ? -1 : 1;
     record->distance = t;
-
-    float3 o = ray.origin + t * ray.direction;
-    if (t1s.x == t) {
-        record->texCoord = (float2) (o.z, o.y);
-        record->normal = (float3) (-1, 0, 0);
-    }
-    if (t2s.x == t) {
-        record->texCoord = (float2) (1 - o.z, o.y);
-        record->normal = (float3) (1, 0, 0);
-    }
-    if (t1s.y == t) {
-        record->texCoord = (float2) (o.x, o.z);
-        record->normal = (float3) (0, -1, 0);
-    }
-    if (t2s.y == t) {
-        record->texCoord = (float2) (o.x, 1 - o.z);
-        record->normal = (float3) (0, 1, 0);
-    }
-    if (t1s.z == t) {
-        record->texCoord = (float2) (1 - o.x, o.y);
-        record->normal = (float3) (0, 0, -1);
-    }
-    if (t2s.z == t) {
-        record->texCoord = (float2) (o.x, o.y);
-        record->normal = (float3) (0, 0, 1);
-    }
-
+    record->normal = (float3) (axis == 0 ? side : 0, axis == 1 ? side : 0, axis == 2 ? side : 0);
+    record->texCoord = texCoord;
+    record->material = material;
+    record->coloring = COLORING_TEXTURE;
     return true;
 }
 
 
-#define TEX_AABB_SIZE 13
+#define QUAD_SIZE 18
 
 typedef struct {
-    AABB box;
-    int mn;
-    int me;
-    int ms;
-    int mw;
-    int mt;
-    int mb;
-    int flags;
-} TexturedAABB;
-
-TexturedAABB TexturedAABB_new(__global const int* aabbModels, int index) {
-    __global const int* model = aabbModels + index;
-
-    TexturedAABB b;
-    b.box = AABB_new(
-        as_float(model[0]),
-        as_float(model[1]),
-        as_float(model[2]),
-        as_float(model[3]),
-        as_float(model[4]),
-        as_float(model[5])
-    );
-    b.flags = model[6];
-    b.mn = model[7];
-    b.me = model[8];
-    b.ms = model[9];
-    b.mw = model[10];
-    b.mt = model[11];
-    b.mb = model[12];
-    return b;
-}
-
-bool TexturedAABB_intersect(TexturedAABB self, image2d_array_t atlas, MaterialPalette materialPalette, Ray ray, IntersectionRecord* record, MaterialSample* sample) {
-    IntersectionRecord tempRecord = *record;
-
-    bool hit = AABB_full_intersect_map_2(self.box, ray, &tempRecord);
-    if (!hit) {
-        return false;
-    }
-
-    int flags = 0;
-    if (tempRecord.normal.z == -1) {
-        tempRecord.material = self.mn;
-        flags = self.flags;
-    }
-    if (tempRecord.normal.x == 1) {
-        tempRecord.material = self.me;
-        flags = self.flags >> 4;
-    }
-    if (tempRecord.normal.z == 1) {
-        tempRecord.material = self.ms;
-        flags = self.flags >> 8;
-    }
-    if (tempRecord.normal.x == -1) {
-        tempRecord.material = self.mw;
-        flags = self.flags >> 12;
-    }
-    if (tempRecord.normal.y == 1) {
-        tempRecord.material = self.mt;
-        flags = self.flags >> 16;
-    }
-    if (tempRecord.normal.y == -1) {
-        tempRecord.material = self.mb;
-        flags = self.flags >> 20;
-    }
-
-    // No hit
-    if (flags & 0b1000) {
-        return false;
-    }
-
-    // Flip U
-    if (flags & 0b0100) {
-        tempRecord.texCoord.x = 1 - tempRecord.texCoord.x;
-    }
-
-    // Flip V
-    if (flags & 0b0010) {
-        tempRecord.texCoord.y = 1 - tempRecord.texCoord.y;
-    }
-
-    // Swap
-    if (flags & 0b0001) {
-        tempRecord.texCoord = tempRecord.texCoord.yx;
-    }
-
-    Material material = Material_get(materialPalette, tempRecord.material);
-    if (Material_sample(material, atlas, tempRecord.texCoord, sample)) {
-        *record = tempRecord;
-        return true;
-    } else {
-        return false;
-    }
-}
-
-
-#define QUAD_SIZE 15
-
-typedef struct {
-    float3 origin;
-    float3 xv;
-    float3 yv;
+    // The unit normal, and the distance of the plane from the origin.
+    float4 plane;
+    // The position on the quad (0 to 1 in both directions) of a point p is dot(p, u.xyz) + u.w, and the same for v.
+    float4 u;
+    float4 v;
     float4 uv;
     int material;
     int flags;
 } Quad;
 
 Quad Quad_new(__global const int* quadModels, int index) {
+    __global const float* data = (__global const float*) (quadModels + index);
     Quad q;
-    q.origin.x = as_float(quadModels[index + 0]);
-    q.origin.y = as_float(quadModels[index + 1]);
-    q.origin.z = as_float(quadModels[index + 2]);
-
-    q.xv.x = as_float(quadModels[index + 3]);
-    q.xv.y = as_float(quadModels[index + 4]);
-    q.xv.z = as_float(quadModels[index + 5]);
-
-    q.yv.x = as_float(quadModels[index + 6]);
-    q.yv.y = as_float(quadModels[index + 7]);
-    q.yv.z = as_float(quadModels[index + 8]);
-
-    q.uv.x = as_float(quadModels[index + 9]);
-    q.uv.y = as_float(quadModels[index + 10]);
-    q.uv.z = as_float(quadModels[index + 11]);
-    q.uv.w = as_float(quadModels[index + 12]);
-
-    q.material = quadModels[index + 13];
-    q.flags = quadModels[index + 14];
+    q.plane = vload4(0, data);
+    q.u = vload4(1, data);
+    q.v = vload4(2, data);
+    q.uv = vload4(3, data);
+    q.material = quadModels[index + 16];
+    q.flags = quadModels[index + 17];
     return q;
 }
 
@@ -396,12 +256,12 @@ float2 Quad_animatedTexCoord(int flags, float2 texCoord, int3 blockPosition, flo
 // Find where a ray hits a quad of a block model. The ray is relative to the block, whose cell is [0, 1]^3. This does not
 // look at the texture: the quad can be transparent there. Returns false if there is no hit closer than `maxDistance`.
 bool Quad_hit(Quad self, Ray ray, int3 blockPosition, float animationTime, float maxDistance, float* distance, float3* normal, float2* texCoord) {
-    float3 n = normalize(cross(self.xv, self.yv));
+    float3 n = self.plane.xyz;
     bool doubleSided = self.flags & QUAD_DOUBLE_SIDED;
-    
+
     float denom = dot(ray.direction, n);
     if (denom < -EPS || (doubleSided && denom > EPS)) {
-        float t = -(dot(ray.origin, n) - dot(n, self.origin)) / denom;
+        float t = (self.plane.w - dot(ray.origin, n)) / denom;
         if (t > -EPS && t < maxDistance) {
             float3 hitPoint = ray.origin + ray.direction*t;
             // Like Chunky's QuadModel, only draw what is inside of the block's cell. This has to be checked for every quad:
@@ -413,9 +273,8 @@ bool Quad_hit(Quad self, Ray ray, int3 blockPosition, float animationTime, float
                 return false;
             }
 
-            float3 pt = hitPoint - self.origin;
-            float u = dot(pt, self.xv) / dot(self.xv, self.xv);
-            float v = dot(pt, self.yv) / dot(self.yv, self.yv);
+            float u = dot(hitPoint, self.u.xyz) + self.u.w;
+            float v = dot(hitPoint, self.v.xyz) + self.v.w;
 
             if (u >= 0 && u <= 1 && v >= 0 && v <= 1) {
                 *texCoord = (float2) (self.uv.x + (u * self.uv.y), self.uv.z + (v * self.uv.w));
@@ -434,17 +293,17 @@ bool Quad_hit(Quad self, Ray ray, int3 blockPosition, float animationTime, float
 }
 
 // Intersect a quad of a block model. The ray is relative to the block, whose cell is [0, 1]^3.
-bool Quad_intersect(Quad self, image2d_array_t atlas, MaterialPalette materialPalette, Ray ray, int3 blockPosition, float animationTime, IntersectionRecord* record, MaterialSample* sample) {
+bool Quad_intersect(Quad self, image2d_array_t atlas, MaterialPalette materialPalette, Ray ray, int3 blockPosition, float animationTime, IntersectionRecord* record) {
     float distance;
     float3 normal;
     float2 texCoord;
     if (!Quad_hit(self, ray, blockPosition, animationTime, record->distance, &distance, &normal, &texCoord)) {
         return false;
     }
-    Material material = Material_get(materialPalette, self.material);
-    if (!Material_sample(material, atlas, texCoord, sample)) {
+    if (Material_alpha(materialPalette, self.material, atlas, texCoord) <= EPS) {
         return false;
     }
+    record->coloring = COLORING_TEXTURE;
     record->texCoord = texCoord;
     record->normal = normal;
     record->distance = distance;
@@ -499,7 +358,7 @@ Triangle Triangle_new(__global const int* trigModels, int index) {
     return t;
 }
 
-bool Triangle_intersect(Triangle self, image2d_array_t atlas, MaterialPalette materialPalette, Ray ray, IntersectionRecord* record, MaterialSample* sample) {
+bool Triangle_intersect(Triangle self, image2d_array_t atlas, MaterialPalette materialPalette, Ray ray, IntersectionRecord* record) {
     float3 pvec, qvec, tvec;
 
     pvec = cross(ray.direction, self.e2);
@@ -535,8 +394,8 @@ bool Triangle_intersect(Triangle self, image2d_array_t atlas, MaterialPalette ma
             self.t1.y * u + self.t2.y * v + self.t3.y * w
         );
 
-        Material material = Material_get(materialPalette, self.material);
-        if (Material_sample(material, atlas, texCoord, sample)) {
+        if (Material_alpha(materialPalette, self.material, atlas, texCoord) > EPS) {
+            record->coloring = COLORING_TEXTURE;
             record->texCoord = texCoord;
             record->normal = self.n;
             record->material = self.material;

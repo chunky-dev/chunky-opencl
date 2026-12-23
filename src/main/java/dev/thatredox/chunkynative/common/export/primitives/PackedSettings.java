@@ -65,6 +65,10 @@ public class PackedSettings implements Packer {
     public static final int FLAG_FAST_FOG = 1 << 11;
     public static final int FLAG_CLOUDS = 1 << 12;
 
+    private static final int FOG_NONE = 0;
+    private static final int FOG_UNIFORM = 1;
+    private static final int FOG_LAYERED = 2;
+
     public static final int WATER_SHADER_STILL = 0;
     public static final int WATER_SHADER_SIMPLEX = 1;
     public static final int WATER_SHADER_TILED_NORMALMAP = 2;
@@ -162,10 +166,18 @@ public class PackedSettings implements Packer {
         }
 
         Fog fog = scene.fog;
+        // Fog without a density has no effect, but it takes time: the kernel would trace more rays. Chunky switches it on for
+        // the scenes that older versions have saved without fog.
         switch (fog.getFogMode()) {
-            case UNIFORM: fogMode = 1; break;
-            case LAYERED: fogMode = 2; break;
-            default: fogMode = 0; break;
+            case UNIFORM:
+                fogMode = fog.getUniformDensity() > 0 ? FOG_UNIFORM : FOG_NONE;
+                break;
+            case LAYERED:
+                fogMode = fog.getFogLayers().stream().anyMatch(layer -> layer.density != 0) ? FOG_LAYERED : FOG_NONE;
+                break;
+            default:
+                fogMode = FOG_NONE;
+                break;
         }
         fogUniformDensity = (float) fog.getUniformDensity();
         fogSkyDensity = (float) fog.getSkyFogDensity();
@@ -207,6 +219,22 @@ public class PackedSettings implements Packer {
 
         emitterIntensity = (float) scene.getEmitterIntensity();
         transmissivityCap = (float) scene.getTransmissivityCap();
+    }
+
+    public boolean hasFog() {
+        return fogMode != FOG_NONE;
+    }
+
+    public boolean hasClouds() {
+        return (flags & FLAG_CLOUDS) != 0;
+    }
+
+    public boolean hasWaterPlane() {
+        return (flags & FLAG_WATER_PLANE) != 0;
+    }
+
+    public boolean hasWaves() {
+        return waterShader != WATER_SHADER_STILL;
     }
 
     @Override

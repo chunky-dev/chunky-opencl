@@ -12,7 +12,7 @@ float4 colorFromArgb(unsigned int argb) {
     color.y = (argb >> 8) & 0xFF;
     color.z = argb & 0xFF;
     color /= 255.0f;
-    color.xyz = pow(color.xyz, 2.2f);
+    color.xyz = native_powr(color.xyz, 2.2f);
     return color;
 }
 

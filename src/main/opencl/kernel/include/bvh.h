@@ -8,14 +8,12 @@
 typedef struct {
     __global const int* bvh;
     __global const int* trigs;
-    MaterialPalette* materialPalette;
 } Bvh;
 
-Bvh Bvh_new(__global const int* bvh, __global const int* trigs, MaterialPalette* materialPalette) {
+Bvh Bvh_new(__global const int* bvh, __global const int* trigs) {
     Bvh b;
     b.bvh = bvh;
     b.trigs = trigs;
-    b.materialPalette = materialPalette;
     return b;
 }
 
@@ -23,7 +21,7 @@ Bvh Bvh_new(__global const int* bvh, __global const int* trigs, MaterialPalette*
 // a BVH is deeper than this.
 #define BVH_STACK_SIZE 64
 
-bool Bvh_intersect(Bvh self, image2d_array_t atlas, MaterialPalette palette, Ray ray, IntersectionRecord* record, MaterialSample* sample) {
+bool Bvh_intersect(Bvh self, image2d_array_t atlas, MaterialPalette palette, Ray ray, IntersectionRecord* record) {
     bool hit = false;
     
     int toVisit = 0;
@@ -43,7 +41,7 @@ bool Bvh_intersect(Bvh self, image2d_array_t atlas, MaterialPalette palette, Ray
 
             for (int i = 0; i < numPrim; i++) {
                 Triangle trig = Triangle_new(self.trigs, primIndex + 1 + TRIANGLE_SIZE * i);
-                hit |= Triangle_intersect(trig, atlas, palette, ray, record, sample);
+                hit |= Triangle_intersect(trig, atlas, palette, ray, record);
             }
 
             if (toVisit == 0) break;

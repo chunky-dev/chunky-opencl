@@ -25,11 +25,21 @@ typedef struct {
     // The normal of the real surface, which is used to keep rays from crossing the surface after a bounce.
     float3 geomNormal;
     float2 texCoord;
+    // Where the color of the surface comes from, see COLORING_*.
+    int coloring;
 
     // The blocks (pointers into the block palette) that the ray was inside before and after the hit.
     int prevBlock;
     int block;
 } IntersectionRecord;
+
+// The color of the material at the texture coordinates.
+#define COLORING_TEXTURE 0
+// The same, but a material that is opaque ignores the transparent parts of its texture.
+#define COLORING_FULL_BLOCK 1
+#define COLORING_WHITE 2
+// The color is in the sample already.
+#define COLORING_DONE 3
 
 IntersectionRecord IntersectionRecord_new() {
     IntersectionRecord record;
@@ -37,6 +47,8 @@ IntersectionRecord IntersectionRecord_new() {
     record.material = 0;
     record.normal = (float3) (0, 1, 0);
     record.geomNormal = (float3) (0, 1, 0);
+    record.coloring = COLORING_TEXTURE;
+    record.texCoord = (float2) (0, 0);
     record.prevBlock = 0;
     record.block = 0;
     return record;

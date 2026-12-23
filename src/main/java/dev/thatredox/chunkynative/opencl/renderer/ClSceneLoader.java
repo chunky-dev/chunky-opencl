@@ -3,6 +3,7 @@ package dev.thatredox.chunkynative.opencl.renderer;
 import dev.thatredox.chunkynative.common.export.AbstractSceneLoader;
 import dev.thatredox.chunkynative.common.export.ResourcePalette;
 import dev.thatredox.chunkynative.common.export.models.PackedAabbModel;
+import dev.thatredox.chunkynative.common.export.models.PackedBvhNode;
 import dev.thatredox.chunkynative.common.export.models.PackedQuadModel;
 import dev.thatredox.chunkynative.common.export.models.PackedTriangleModel;
 import dev.thatredox.chunkynative.common.export.primitives.PackedBlock;
@@ -20,9 +21,9 @@ import dev.thatredox.chunkynative.util.FunctionCache;
 import se.llbit.chunky.renderer.ResetReason;
 import se.llbit.chunky.renderer.scene.Scene;
 
-import java.util.Arrays;
-
 public class ClSceneLoader extends AbstractSceneLoader {
+    private static final boolean DEBUG = Boolean.getBoolean("chunkycl.debug");
+
     protected final FunctionCache<int[], ClIntBuffer> clWorldBvh;
     protected final FunctionCache<int[], ClIntBuffer> clActorBvh;
     protected final FunctionCache<PackedSun, ClIntBuffer> clPackedSun;
@@ -30,10 +31,8 @@ public class ClSceneLoader extends AbstractSceneLoader {
     protected ClSky clSky = null;
     protected SkyState skyState = null;
 
-    protected ClIntBuffer octreeData = null;
-    protected ClIntBuffer octreeDepth = null;
-    protected ClIntBuffer waterOctreeData = null;
-    protected ClIntBuffer waterOctreeDepth = null;
+    private ClIntBuffer world = null;
+    private int worldFeatures = 0;
     private final ClContext context;
 
     public ClSceneLoader(ClContext context) {
@@ -51,6 +50,7 @@ public class ClSceneLoader extends AbstractSceneLoader {
 
     @Override
     public boolean load(int modCount, ResetReason resetReason, Scene scene) {
+        long start = System.nanoTime();
         boolean loadSuccess = super.load(modCount, resetReason, scene);
         if (this.modCount != modCount) {
             SkyState newSky = new SkyState(scene.sky(), scene.sun());
@@ -60,29 +60,22 @@ public class ClSceneLoader extends AbstractSceneLoader {
                 skyState = newSky;
                 packedSun = new PackedSun(scene.sun(), getTexturePalette());
             }
+            // The renderer and the preview are both told about every change, but it only has to be loaded once.
+            if (loadSuccess) this.modCount = modCount;
+            if (DEBUG) {
+                System.err.printf("[ChunkyCL] loaded %s in %d ms%n", resetReason, (System.nanoTime() - start) / 1_000_000);
+            }
         }
         return loadSuccess;
     }
 
     @Override
-    protected boolean loadOctree(int[] octree, int depth, int[] blockMapping, ResourcePalette<PackedBlock> blockPalette, boolean water) {
-        int[] mappedOctree = Arrays.stream(octree)
-                .map(i -> i > 0 || -i >= blockMapping.length ? i : -blockMapping[-i])
-                .toArray();
-        ClIntBuffer data = new ClIntBuffer(mappedOctree, context);
-        ClIntBuffer depthBuffer = new ClIntBuffer(depth, context);
-        if (water) {
-            if (waterOctreeData != null) waterOctreeData.close();
-            if (waterOctreeDepth != null) waterOctreeDepth.close();
-            waterOctreeData = data;
-            waterOctreeDepth = depthBuffer;
-        } else {
-            if (octreeData != null) octreeData.close();
-            if (octreeDepth != null) octreeDepth.close();
-            octreeData = data;
-            octreeDepth = depthBuffer;
-        }
-        return true;
+    protected void loadWorld(int[] world) {
+        // Release the memory first, it can be a large part of what the GPU has.
+        if (this.world != null) this.world.close();
+        this.world = new ClIntBuffer(world, context);
+        if (DEBUG) System.err.printf("[ChunkyCL] world: %.1f MB%n", world.length * 4 / 1e6);
+        this.worldFeatures = KernelFeatures.ofWorld(world);
     }
 
     @Override
@@ -115,24 +108,17 @@ public class ClSceneLoader extends AbstractSceneLoader {
         return new ClPackedResourcePalette<>(context);
     }
 
-    public ClIntBuffer getOctreeData() {
-        assert octreeData != null;
-        return octreeData;
+    public ClIntBuffer getWorld() {
+        assert world != null;
+        return world;
     }
 
-    public ClIntBuffer getOctreeDepth() {
-        assert octreeDepth != null;
-        return octreeDepth;
-    }
-
-    public ClIntBuffer getWaterOctreeData() {
-        assert waterOctreeData != null;
-        return waterOctreeData;
-    }
-
-    public ClIntBuffer getWaterOctreeDepth() {
-        assert waterOctreeDepth != null;
-        return waterOctreeDepth;
+    /**
+     * The features that the kernels need for the blocks and entities of this scene, see {@link KernelFeatures}.
+     */
+    public int getFeatures() {
+        boolean entities = worldBvh != PackedBvhNode.EMPTY_NODE.node || actorBvh != PackedBvhNode.EMPTY_NODE.node;
+        return worldFeatures | (entities ? KernelFeatures.ENTITIES : 0);
     }
 
     /**
