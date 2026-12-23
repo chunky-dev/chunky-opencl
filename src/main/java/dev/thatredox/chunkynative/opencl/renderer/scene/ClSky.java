@@ -29,8 +29,12 @@ import java.util.stream.IntStream;
  * Neither texture includes the sun disc.
  */
 public class ClSky implements AutoCloseable {
-    /** Smallest resolution (height) used for sky modes that are backed by an image rather than a simulation. */
-    private static final int IMAGE_SKY_HEIGHT = 1024;
+    /**
+     * Smallest height of the textures. The sky changes quickly at the horizon, so it has to be finer than the sky cache
+     * of Chunky (128 by default, simulated skies are interpolated from that): with 128 rows, the horizon of a Nishita
+     * sky had a visible band where the color was wrong.
+     */
+    private static final int MIN_SKY_HEIGHT = 1024;
     /**
      * The resolution of an image sky follows the resolution of its images, up to this height (the baked texture is
      * twice as wide, with 8 bytes per pixel, and there are two of them).
@@ -45,7 +49,7 @@ public class ClSky implements AutoCloseable {
         this.context = context;
         Sky sky = scene.sky();
 
-        int height = getTextureResolution(scene);
+        int height = Math.max(getTextureResolution(scene), MIN_SKY_HEIGHT);
         switch (sky.getSkyMode()) {
             case SKYMAP_EQUIRECTANGULAR:
             case SKYMAP_ANGULAR:
@@ -166,7 +170,7 @@ public class ClSky implements AutoCloseable {
         } catch (NoSuchFieldException | IllegalAccessException e) {
             Log.error(e);
         }
-        return Math.max(IMAGE_SKY_HEIGHT, Math.min(size, MAX_IMAGE_SKY_HEIGHT));
+        return Math.min(size, MAX_IMAGE_SKY_HEIGHT);
     }
 
     private static Texture skyTexture(Sky sky, String field) throws NoSuchFieldException, IllegalAccessException {
