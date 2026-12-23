@@ -51,18 +51,18 @@ public class Device {
         CUSTOM("Custom"), UNKNOWN("Unknown");
 
         public static DeviceType get(long type) {
-            switch ((int) type) {
-                case (int) CL_DEVICE_TYPE_CPU:
-                    return CPU;
-                case (int) CL_DEVICE_TYPE_GPU:
-                    return GPU;
-                case (int) CL_DEVICE_TYPE_ACCELERATOR:
-                    return ACCELERATOR;
-                case (int) CL_DEVICE_TYPE_CUSTOM:
-                    return CUSTOM;
-                default:
-                    Log.infof("Unknown device type: (%d)", type);
-                    return UNKNOWN;
+            // This is a set of flags: the default device of a platform can have CL_DEVICE_TYPE_DEFAULT too.
+            if ((type & CL_DEVICE_TYPE_GPU) != 0) {
+                return GPU;
+            } else if ((type & CL_DEVICE_TYPE_CPU) != 0) {
+                return CPU;
+            } else if ((type & CL_DEVICE_TYPE_ACCELERATOR) != 0) {
+                return ACCELERATOR;
+            } else if ((type & CL_DEVICE_TYPE_CUSTOM) != 0) {
+                return CUSTOM;
+            } else {
+                Log.infof("Unknown device type: (%d)", type);
+                return UNKNOWN;
             }
         }
 
@@ -120,16 +120,21 @@ public class Device {
     }
 
     /**
-     * Get the preferred device.
+     * Get the preferred device: the one that was selected in the settings, or else the first GPU.
      */
     public static Device getPreferredDevice() {
-        int deviceIndex = PersistentSettings.settings.getInt("clDevice", 0);
         Device[] devices = getDevices();
         if (devices.length == 0) {
             throw new CLException("No OpenCL devices!");
         }
-        if (deviceIndex > 0 && deviceIndex < devices.length) {
+        int deviceIndex = PersistentSettings.settings.getInt("clDevice", -1);
+        if (deviceIndex >= 0 && deviceIndex < devices.length) {
             return devices[deviceIndex];
+        }
+        for (Device device : devices) {
+            if (device.type() == DeviceType.GPU) {
+                return device;
+            }
         }
         return devices[0];
     }
