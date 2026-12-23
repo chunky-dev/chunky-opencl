@@ -10,10 +10,11 @@ This is a plugin for [Chunky](https://github.com/chunky-dev/chunky) which harnes
 > project.
 >
 > Everything that differs from the original version 0.3.0 (the commits on the `parity-work` branch) was written by
-> [Claude Code](https://claude.com/claude-code), Anthropic's AI coding agent (model: Claude Sonnet 5.5), at the request
-> of [ads103](https://github.com/ads103). The goal was to bring the renderer to the level of the CPU renderer.
-> Claude Code checked its work by rendering test scenes with both renderers and comparing the images (see
-> [How it was tested](#how-it-was-tested)). Apart from that, the result has only had brief manual testing so far.
+> [Claude Code](https://claude.com/claude-code), Anthropic's AI coding agent (models: Claude Sonnet 5.5, and Claude
+> Opus 5.6 for the changes after 0.4.0), at the request of [ads103](https://github.com/ads103). The goal was to bring
+> the renderer to the level of the CPU renderer. Claude Code checked its work by rendering test scenes with both
+> renderers and comparing the images (see [How it was tested](#how-it-was-tested)). Apart from that, the result has
+> only had brief manual testing so far.
 > Expect bugs.
 
 ## Parity target
@@ -124,6 +125,15 @@ of this repository.
 ## Compatibility
 
 * Not compatible with the Denoising Plugin.
+* Works with [Mod Blocks](https://github.com/ads103/chunky-mod-blocks), which renders the blocks of Minecraft mods. This needs
+  a build from after release 0.4.0 (see below).
+
+## Changes since 0.4.0
+
+These are on the `parity-work` branch and not in the 0.4.0 release jar.
+
+* The parts of a quad model that are outside of the block's cell are no longer drawn, like in Chunky's CPU renderer
+  (`QuadModel`). This mostly matters for blocks of mods, whose models often reach a little into the next cell.
 
 ---
 

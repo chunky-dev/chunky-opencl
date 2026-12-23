@@ -390,6 +390,7 @@ float2 Quad_animatedTexCoord(int flags, float2 texCoord, int3 blockPosition, flo
     return texCoord;
 }
 
+// Intersect a quad of a block model. The ray is relative to the block, whose cell is [0, 1]^3.
 bool Quad_intersect(Quad self, image2d_array_t atlas, MaterialPalette materialPalette, Ray ray, int3 blockPosition, float animationTime, IntersectionRecord* record, MaterialSample* sample) {
     float3 n = normalize(cross(self.xv, self.yv));
     bool doubleSided = self.flags & QUAD_DOUBLE_SIDED;
@@ -398,7 +399,17 @@ bool Quad_intersect(Quad self, image2d_array_t atlas, MaterialPalette materialPa
     if (denom < -EPS || (doubleSided && denom > EPS)) {
         float t = -(dot(ray.origin, n) - dot(n, self.origin)) / denom;
         if (t > -EPS && t < record->distance) {
-            float3 pt = ray.origin + ray.direction*t - self.origin;
+            float3 hitPoint = ray.origin + ray.direction*t;
+            // Like Chunky's QuadModel, only draw what is inside of the block's cell. This has to be checked for every quad:
+            // a quad outside of the cell must not hide one that is inside. The tolerance covers the rounding error of
+            // the hit point, which grows with the distance of the ray origin from the block.
+            float3 absOrigin = fabs(ray.origin);
+            float tolerance = EPS + 1.0e-6f * fmax(absOrigin.x, fmax(absOrigin.y, absOrigin.z));
+            if (any(hitPoint < -tolerance) || any(hitPoint > 1 + tolerance)) {
+                return false;
+            }
+
+            float3 pt = hitPoint - self.origin;
             float u = dot(pt, self.xv) / dot(self.xv, self.xv);
             float v = dot(pt, self.yv) / dot(self.yv, self.yv);
 
