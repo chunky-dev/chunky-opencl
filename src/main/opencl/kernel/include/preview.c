@@ -78,6 +78,7 @@ __kernel void preview(
 
     ray.material = Scene_isInWater(scene, ray.origin) ? scene.settings.waterBlock : 0;
     ray.flags = RAY_PREVIEW;
+    ray.surface = (float3) (0, 1, 0);
 
     // PreviewRayTracer: the ray stops at the first surface that enters something that is not air, with a color that is
     // not fully transparent. It goes through everything else, including the water surface seen from below.

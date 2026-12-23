@@ -169,6 +169,7 @@ float3 PathTracer_render(
             // Rays that start under water start in the water block.
             ray.material = Scene_isInWater(scene, ray.origin) ? settings.waterBlock : 0;
             ray.flags = 0;
+            ray.surface = (float3) (0, 1, 0);
             throughput = (float3) (1);
             depth = 0;
             specular = true;
@@ -277,6 +278,7 @@ float3 PathTracer_render(
             float3 hitPosition = ray.origin + ray.direction * record.distance;
             int prevBlock = record.prevBlock;
             int curBlock = record.block;
+            ray.surface = record.normal;
             distance += record.distance;
             if (BlockPalette_isAir(scene.blockPalette, prevBlock) || BlockPalette_isWater(scene.blockPalette, prevBlock)) {
                 airDistance = distance;
@@ -377,13 +379,14 @@ float3 PathTracer_render(
 
                     throughput *= albedo;
                     float3 direction = _Material_diffuseReflection(record, random);
+                    ray.origin = hitPosition + direction * OFFSET;
                     if (signbit(dot(geomNormal, direction)) == signbit(incoming)) {
                         // The new direction goes through the surface. Make it tangent to the surface, on the side of the ray.
+                        // Chunky does this after moving the ray, so it starts behind the surface.
                         float factor = (incoming > 0 ? -EPS : EPS) - dot(direction, geomNormal);
                         direction = normalize(direction + factor * geomNormal);
                     }
                     ray.direction = direction;
-                    ray.origin = hitPosition + direction * OFFSET;
                     ray.material = prevBlock;
                     specular = false;
                 } else if (n1 != n2) {

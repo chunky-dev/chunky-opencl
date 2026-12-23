@@ -202,7 +202,7 @@ bool World_intersect(World self, image2d_array_t atlas, BlockPalette palette, Ma
                     float boundary = i == 0 ? t : enter;
                     waterHit = boundary < distance;
                     distance = boundary;
-                    normal = i == 0 ? -ray.direction : _World_axisNormal(axis, side);
+                    normal = i == 0 ? ray.surface : _World_axisNormal(axis, side);
                     material = BlockPalette_boundaryMaterial(palette, ray.material);
                 } else if (inWater && !(flags & CELL_WATER_FULL)) {
                     // Chunky's WaterModel.intersectTop reads the corner heights from the wrong bits of the block data, so the

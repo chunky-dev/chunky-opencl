@@ -13,6 +13,9 @@ typedef struct {
     // (Ray.currentMaterial) so rays do not hit the boundary between two cells of the same material.
     int material;
     int flags;
+    // The normal of the last surface that the ray hit. If a ray leaves the water where it starts there is no new surface, and
+    // Chunky uses this one.
+    float3 surface;
 } Ray;
 
 typedef struct {
