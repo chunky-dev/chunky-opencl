@@ -77,6 +77,13 @@ bool closestIntersect(Scene self, image2d_array_t atlas, Ray ray, IntersectionRe
         float3 cloudNormal;
         if (Clouds_intersect(self.settings, ray.origin, ray.direction, HUGE_VALF, &t, &cloudNormal) &&
                 t < tempRecord.distance) {
+            // Clouds near the horizon are so far away that floats are less precise than OFFSET. The hit has to be in front of
+            // the cloud, or the next ray starts inside of it.
+            float along = -dot(cloudNormal, ray.direction);
+            if (along > 0) {
+                float margin = OFFSET + 1.0e-6f * (fabs(dot(cloudNormal, ray.origin)) + t * along);
+                t = fmax(t - margin / along, 0.0f);
+            }
             tempRecord.distance = t;
             tempRecord.normal = cloudNormal;
             tempRecord.prevBlock = ray.material;
