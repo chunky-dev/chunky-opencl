@@ -48,6 +48,8 @@ public abstract class AbstractSceneLoader {
     protected PackedSun packedSun = null;
     protected int[] packedBiomes = null;
     protected PackedBiomes.Signature biomeSignature = null;
+    /** The setting that the packed blocks were made with. */
+    protected boolean hideUnknownBlocks = false;
 
     public boolean ensureLoad(Scene scene) {
         return this.ensureLoad(scene, false);
@@ -57,6 +59,7 @@ public abstract class AbstractSceneLoader {
         if (force ||
                 this.texturePalette == null || this.blockPalette == null || this.materialPalette == null ||
                 this.aabbPalette == null || this.quadPalette == null || this.trigPalette == null ||
+                this.hideUnknownBlocks != scene.getHideUnknownBlocks() ||
                 this.prevOctree.get() != scene.getWorldOctree().getImplementation() ||
                 this.prevWaterOctree.get() != scene.getWaterOctree().getImplementation()) {
             this.modCount = -1;
@@ -92,6 +95,7 @@ public abstract class AbstractSceneLoader {
 
         boolean needTextureLoad = resetReason == ResetReason.SCENE_LOADED ||
                 resetReason == ResetReason.MATERIALS_CHANGED ||
+                hideUnknownBlocks != scene.getHideUnknownBlocks() ||
                 prevWorldBvh.get() != worldBvh ||
                 prevActorBvh.get() != actorBvh;
 
@@ -125,15 +129,16 @@ public abstract class AbstractSceneLoader {
             List<Block> blocks = scene.getPalette().getPalette();
             int[] mediumClasses = PackedBlock.mediumClasses(blocks);
             blockMapping = new int[blocks.size()];
+            hideUnknownBlocks = scene.getHideUnknownBlocks();
             for (int i = 0; i < blockMapping.length; i++) {
                 blockMapping[i] = blockPalette.put(new PackedBlock(
-                        blocks.get(i), mediumClasses[i], texturePalette, materialPalette, aabbPalette, quadPalette));
+                        blocks.get(i), mediumClasses[i], hideUnknownBlocks, texturePalette, materialPalette, aabbPalette, quadPalette));
             }
             // The block of the water plane and of the water that rays start in. This is the water block of the scene's
             // palette (what Chunky's PreviewRayTracer uses for the plane), not Water.INSTANCE: the palette's block has
             // the default material properties (specular 0.255) and the material overrides of the scene.
             int newWaterBlock = blockPalette.put(new PackedBlock(
-                    scene.getPalette().water, PackedBlock.MEDIUM_CLASS_WATER, texturePalette, materialPalette, aabbPalette, quadPalette));
+                    scene.getPalette().water, PackedBlock.MEDIUM_CLASS_WATER, false, texturePalette, materialPalette, aabbPalette, quadPalette));
             if (worldBvh != BVH.EMPTY) {
                 packedWorldBvh = loadBvh((BinaryBVH) worldBvh, texturePalette, materialPalette, trigPalette);
             } else {

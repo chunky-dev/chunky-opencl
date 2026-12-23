@@ -153,6 +153,8 @@ void Water_applySurface(Settings settings, Material material, __global const int
         // Chunky does not set a color for rays that leave the water at the boundary of the water octree, so the biome
         // color is applied to nothing.
         color = (float3) (0, 0, 0);
+    } else if (material.flags & MATERIAL_FLAG_KEEP_COLOR) {
+        color = sample->color.xyz * Biomes_color(biomeData, TINT_BIOME_WATER, position);
     } else {
         color = material.tintColor * Biomes_color(biomeData, TINT_BIOME_WATER, position);
     }

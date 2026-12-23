@@ -27,6 +27,7 @@ MaterialPalette MaterialPalette_new(__global const int* palette) {
 #define MATERIAL_FLAG_SUBSURFACE_SCATTERING (1 << 5)
 #define MATERIAL_FLAG_WATER (1 << 6)
 #define MATERIAL_FLAG_WATER_BOUNDARY (1 << 7)
+#define MATERIAL_FLAG_KEEP_COLOR (1 << 8)
 
 // Tint types. Must be kept in sync with PackedMaterial.java.
 #define TINT_NONE 0

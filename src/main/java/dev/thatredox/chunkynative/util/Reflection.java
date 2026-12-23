@@ -30,6 +30,25 @@ public class Reflection {
         }
     }
 
+    /**
+     * Get the value of a static field.
+     */
+    @NotNull
+    @SuppressWarnings("unchecked")
+    public static <T> T getStaticFieldValue(Class<?> owner, String name, Class<T> cls) {
+        try {
+            Field field = owner.getDeclaredField(name);
+            field.setAccessible(true);
+            Object o = field.get(null);
+            if (cls.isInstance(o)) {
+                return (T) o;
+            }
+            throw new RuntimeException(String.format("Field %s of %s is not a %s", name, owner, cls));
+        } catch (NoSuchFieldException | IllegalAccessException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
     @Nullable
     @SuppressWarnings("unchecked")
     public static <T> T getFieldValueNullable(Object obj, String name, Class<T> cls) {

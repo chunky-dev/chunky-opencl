@@ -48,12 +48,21 @@ bool closestIntersect(Scene self, image2d_array_t atlas, Ray ray, IntersectionRe
     // Pass 0 is the world octree. Pass 1 is the octree with the water, unless the ray is inside of water: then it leaves
     // the water at the surface (see below).
     for (int pass = 0; pass < (inWater ? 1 : 2); pass++) {
-        bool passHit = Octree_octreeIntersect(pass == 0 ? self.octree : self.waterOctree, atlas, self.blockPalette,
-                self.materialPalette, self.drawDepth, ray, &tempRecord, sample);
-        if (pass == 0) {
-            worldHit = passHit;
+        IntersectionRecord passRecord = tempRecord;
+        if (pass == 1 && hit) {
+            // The sides of a block in water and the sides of the water are in the same place. Chunky shows the block, so
+            // the water has to be closer by more than the rounding error, which grows with the size of the numbers.
+            float3 absOrigin = fabs(ray.origin);
+            passRecord.distance -= OFFSET + 1.0e-6f * (fmax(absOrigin.x, fmax(absOrigin.y, absOrigin.z)) + tempRecord.distance);
         }
-        hit |= passHit;
+        if (Octree_octreeIntersect(pass == 0 ? self.octree : self.waterOctree, atlas, self.blockPalette,
+                self.materialPalette, self.drawDepth, ray, &passRecord, sample)) {
+            tempRecord = passRecord;
+            hit = true;
+            if (pass == 0) {
+                worldHit = true;
+            }
+        }
     }
 
     if (inWater) {
@@ -143,16 +152,29 @@ bool closestIntersect(Scene self, image2d_array_t atlas, Ray ray, IntersectionRe
     float3 tintPosition = hitPosition + ray.direction * OFFSET;
     if (mat->flags & MATERIAL_FLAG_WATER) {
         Water_applySurface(self.settings, *mat, self.biomeData, tintPosition, sample);
+        bool cauldron = (mat->flags & MATERIAL_FLAG_KEEP_COLOR) != 0;
+        if (cauldron) {
+            record->block = self.settings.waterBlock;
+        }
         if (planeHit && !(self.settings.flags & FLAG_CUSTOM_WATER_COLOR) && !(mat->flags & MATERIAL_FLAG_WATER_BOUNDARY)) {
             sample->color.xyz *= self.settings.waterPlaneColorScale;
         }
 
         // Waves. The shader only changes the normal of the horizontal surface between water and air.
         bool waterSurface = (BlockPalette_isWater(self.blockPalette, record->block) && BlockPalette_isAir(self.blockPalette, record->prevBlock)) ||
-                (BlockPalette_isAir(self.blockPalette, record->block) && BlockPalette_isWater(self.blockPalette, record->prevBlock));
+                (BlockPalette_isAir(self.blockPalette, record->block) && BlockPalette_isWater(self.blockPalette, record->prevBlock)) ||
+                cauldron;
         if (self.settings.waterShader != WATER_SHADER_STILL && !(ray.flags & RAY_PREVIEW) &&
                 record->normal.y != 0 && waterSurface) {
-            float3 normal = Water_shadingNormal(self.settings, hitPosition);
+            float3 wavePosition = hitPosition;
+            if (cauldron) {
+                // Chunky calculates the waves of the water in a cauldron for the point where the ray enters the block.
+                float3 cell = floor(hitPosition);
+                float entry = AABB_quick_intersect(AABB_new(cell.x, cell.x + 1, cell.y, cell.y + 1, cell.z, cell.z + 1),
+                        ray.origin, 1 / ray.direction);
+                wavePosition = ray.origin + ray.direction * (entry > 0 ? entry : 0.0f);
+            }
+            float3 normal = Water_shadingNormal(self.settings, wavePosition);
             if (BlockPalette_isAir(self.blockPalette, record->block)) {
                 // Seen from below the surface faces down.
                 normal = -normal;

@@ -79,7 +79,15 @@ float4 PathTracer_directLightAttenuation(Scene scene, image2d_array_t atlas, Set
 // directions that are nearly tangent to the surface (which the correction of reflections that would go through the
 // surface produces, and which are common on strongly tilted shading normals at grazing angles), also off the surface
 // along the real normal: moving along such a direction is less than the spacing of floats at the height of the water.
-float3 _PathTracer_reflectedOrigin(float3 hitPosition, float3 direction, float3 geomNormal, float incoming) {
+//
+// The normal of waves always points up out of the water. For a ray that hits the bottom of the water that is the wrong
+// side of the surface, and Chunky moves the ray there: it is reflected, but it finds the water again at once and goes
+// through it. The step has to be long enough for floats.
+#define WAVE_OFFSET 1.0e-3f
+float3 _PathTracer_reflectedOrigin(Material material, float3 hitPosition, float3 direction, float3 normal, float3 geomNormal, float incoming) {
+    if ((material.flags & MATERIAL_FLAG_WATER) && dot(normal, geomNormal) * incoming > 0) {
+        return hitPosition + normal * WAVE_OFFSET;
+    }
     return hitPosition + direction * OFFSET + geomNormal * (incoming > 0 ? -OFFSET : OFFSET);
 }
 
@@ -362,7 +370,7 @@ float3 PathTracer_trace(
                 throughput *= albedo;
             }
             ray.direction = direction;
-            ray.origin = _PathTracer_reflectedOrigin(hitPosition, direction, geomNormal, incoming);
+            ray.origin = _PathTracer_reflectedOrigin(material, hitPosition, direction, hitNormal, geomNormal, incoming);
             // The ray bounced back into the medium it came from.
             ray.material = prevBlock;
         } else if (Random_nextFloat(random) < pDiffuse) {
@@ -416,7 +424,7 @@ float3 PathTracer_trace(
                 // Total internal reflection.
                 float3 direction = _Material_specularReflection(record, sample, ray, random);
                 ray.direction = direction;
-                ray.origin = _PathTracer_reflectedOrigin(hitPosition, direction, geomNormal, incoming);
+                ray.origin = _PathTracer_reflectedOrigin(material, hitPosition, direction, hitNormal, geomNormal, incoming);
                 ray.material = prevBlock;
             } else {
                 // Angle-dependent reflectance using the Fresnel equation approximation (Schlick).
@@ -429,7 +437,7 @@ float3 PathTracer_trace(
                 if (Random_nextFloat(random) < Rtheta) {
                     float3 direction = _Material_specularReflection(record, sample, ray, random);
                     ray.direction = direction;
-                    ray.origin = _PathTracer_reflectedOrigin(hitPosition, direction, geomNormal, incoming);
+                    ray.origin = _PathTracer_reflectedOrigin(material, hitPosition, direction, hitNormal, geomNormal, incoming);
                     ray.material = prevBlock;
                 } else {
                     float3 direction = ray.direction;

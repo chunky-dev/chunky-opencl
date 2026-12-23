@@ -38,6 +38,7 @@ BlockPalette BlockPalette_new(__global const int* blockPalette, __global const i
 #define BLOCK_TYPE_LIGHT 4
 #define BLOCK_TYPE_WATER 5
 #define BLOCK_TYPE_LAVA 6
+#define BLOCK_TYPE_SPECIAL_MODEL 7
 #define BLOCK_MEDIUM_REFRACTIVE 1
 #define BLOCK_MEDIUM_WATER 2
 
@@ -105,27 +106,98 @@ bool BlockPalette_intersectCube(BlockPalette self, image2d_array_t atlas, Materi
     tempRecord.distance = fmax(tempRecord.distance, 0.0f);
     tempRecord.material = modelPointer;
 
-    if (tempRecord.normal.x > 0 || tempRecord.normal.z < 0) {
-        tempRecord.texCoord.x = 1 - tempRecord.texCoord.x;
-    }
-    if (tempRecord.normal.y > 0) {
-        tempRecord.texCoord.y = 1 - tempRecord.texCoord.y;
-    }
-
     Material material = Material_get(materialPalette, modelPointer);
     Material_sampleBlock(material, atlas, tempRecord.texCoord, sample);
     *record = tempRecord;
     return true;
 }
 
-// Intersect a block that has a model (a block that is not a full cube) at the given position.
-bool BlockPalette_intersectModel(BlockPalette self, image2d_array_t atlas, MaterialPalette materialPalette, int block, int3 blockPosition, Ray ray, IntersectionRecord* record, MaterialSample* sample) {
+// Intersect a block that Chunky draws with code of its own. Its model is a list of quads with special rules, see
+// SpecialBlockModel.java. Sets `record->prevBlock` if the ray counts as being inside of the block after a reflection.
+__attribute__((noinline))
+bool BlockPalette_intersectSpecialModel(BlockPalette self, image2d_array_t atlas, MaterialPalette materialPalette, int block, int3 blockPosition, Ray ray, IntersectionRecord* record, MaterialSample* sample) {
+    int modelPointer = self.blockPalette[block + 1];
+    int quads = self.quadModels[modelPointer];
+
+    bool hit = false;
+    float4 coreColor = (float4) (0);
+    float coreDistance = record->distance;
+    int glowHits = 0;
+    bool glow = false;
+
+    for (int i = 0; i < quads; i++) {
+        Quad q = Quad_new(self.quadModels, modelPointer + 1 + i * QUAD_SIZE);
+        bool core = (q.flags & QUAD_CORE) != 0;
+
+        float distance;
+        float3 normal;
+        float2 texCoord;
+        if (!Quad_hit(q, ray, blockPosition, self.animationTime, core ? coreDistance : record->distance, &distance, &normal, &texCoord)) {
+            continue;
+        }
+        if (q.flags & QUAD_GLOW) {
+            // The glow is a box around the torch that is only visible from the inside, so a ray sees its far side.
+            bool behind = dot(ray.direction, cross(q.xv, q.yv)) > 0;
+            glowHits += behind ? -1 : 1;
+            if (behind) {
+                continue;
+            }
+        }
+
+        Material material = Material_get(materialPalette, q.material);
+        MaterialSample quadSample = *sample;
+        if (material.flags & MATERIAL_FLAG_KEEP_COLOR) {
+            // The surface of water in a cauldron has the color of what is behind it.
+            if (!hit) {
+                continue;
+            }
+        } else if (q.flags & QUAD_SHOW_TRANSPARENT) {
+            Material_sampleBlock(material, atlas, texCoord, &quadSample);
+        } else if (!Material_sample(material, atlas, texCoord, &quadSample)) {
+            continue;
+        }
+
+        if (core) {
+            coreColor = quadSample.color;
+            coreDistance = distance;
+            continue;
+        }
+
+        *sample = quadSample;
+        record->distance = distance;
+        record->normal = normal;
+        record->texCoord = texCoord;
+        record->material = q.material;
+        if (q.flags & QUAD_CONTENT) {
+            record->prevBlock = block;
+        }
+        glow = (q.flags & QUAD_GLOW) != 0;
+        hit = true;
+    }
+
+    // Rays that start inside of the glow (for example on the torch) are not hit by it.
+    if (!hit || (glow && (glowHits & 1))) {
+        return false;
+    }
+    if (coreColor.w > 0) {
+        // The core is visible through the shell, but it is not a surface of its own (ColorUtil.overlayColor).
+        float4 shell = sample->color;
+        float behind = (1 - shell.w) * coreColor.w;
+        float alpha = behind + shell.w;
+        sample->color = (float4) ((behind * coreColor.xyz + shell.w * shell.xyz) / alpha, alpha);
+    }
+    return true;
+}
+
+// Intersect a block that has a model (a block that is not a full cube) at the given position. `start` is where on the ray
+// the test starts, the distance in `record` is measured from there.
+bool BlockPalette_intersectModel(BlockPalette self, image2d_array_t atlas, MaterialPalette materialPalette, int block, int3 blockPosition, Ray ray, float start, IntersectionRecord* record, MaterialSample* sample) {
     int modelType = self.blockPalette[block + 0];
     int modelPointer = self.blockPalette[block + 1];
 
     bool hit = false;
     Ray tempRay = ray;
-    tempRay.origin = ray.origin - int3toFloat3(blockPosition);
+    tempRay.origin = ray.origin - int3toFloat3(blockPosition) + ray.direction * start;
 
     switch (modelType) {
         default:
@@ -182,20 +254,27 @@ bool BlockPalette_intersectModel(BlockPalette self, image2d_array_t atlas, Mater
             }
             return hit;
         }
+        case BLOCK_TYPE_SPECIAL_MODEL:
+            return BlockPalette_intersectSpecialModel(self, atlas, materialPalette, block, blockPosition, tempRay, record, sample);
         case BLOCK_TYPE_LIGHT: {
-            IntersectionRecord tempRecord = *record;
-            if (ray.flags & RAY_PREVIEW) {
-                AABB box = AABB_new(0, 1, 0, 1, 0, 1);
-                hit = AABB_full_intersect(box, tempRay, &tempRecord);
-            } else if (ray.flags & RAY_HIDE_LIGHT) {
-                return false;
-            } else {
+            if (!(ray.flags & RAY_PREVIEW)) {
+                if (ray.flags & RAY_HIDE_LIGHT) {
+                    return false;
+                }
+                // The light is a box in the middle of the block, which has to be ahead of the ray.
                 AABB box = AABB_new(0.125, 0.875, 0.125, 0.875, 0.125, 0.875);
-                hit = AABB_full_intersect(box, tempRay, &tempRecord);
+                float3 invDir = 1 / tempRay.direction;
+                int axis;
+                if (isnan(AABB_quick_intersect(box, tempRay.origin, invDir)) || AABB_exit(box, tempRay.origin, invDir, &axis) < 0) {
+                    return false;
+                }
             }
-            if (!hit) {
+            // Like in Chunky, a ray that hits the box ends where it enters the block.
+            IntersectionRecord tempRecord = *record;
+            if (!AABB_full_intersect(AABB_new(0, 1, 0, 1, 0, 1), tempRay, &tempRecord)) {
                 return false;
             }
+            tempRecord.distance = fmax(tempRecord.distance, 0.0f);
             tempRecord.material = modelPointer;
 
             // Only write to the output sample if this is actually a hit.

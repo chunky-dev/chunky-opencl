@@ -5,12 +5,14 @@ import dev.thatredox.chunkynative.common.export.Packer;
 import dev.thatredox.chunkynative.common.export.ResourcePalette;
 import dev.thatredox.chunkynative.common.export.models.PackedAabbModel;
 import dev.thatredox.chunkynative.common.export.models.PackedQuadModel;
+import dev.thatredox.chunkynative.common.export.models.SpecialBlockModel;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import se.llbit.chunky.block.AbstractModelBlock;
 import se.llbit.chunky.block.Block;
 import se.llbit.chunky.block.minecraft.Glass;
 import se.llbit.chunky.block.minecraft.LightBlock;
 import se.llbit.chunky.block.minecraft.Lava;
+import se.llbit.chunky.block.minecraft.UnknownBlock;
 import se.llbit.chunky.block.minecraft.Water;
 import se.llbit.chunky.model.AABBModel;
 import se.llbit.chunky.model.QuadModel;
@@ -47,8 +49,9 @@ public class PackedBlock implements Packer {
     /**
      * @param mediumClass Two blocks with the same medium class are the same material for the purpose of path
      *                    tracing: a ray does not hit the boundary between them (Material.isSameMaterial).
+     * @param hideUnknownBlocks True if blocks that Chunky does not know are invisible (a setting of the scene).
      */
-    public PackedBlock(Block block, int mediumClass, AbstractTextureLoader textureLoader,
+    public PackedBlock(Block block, int mediumClass, boolean hideUnknownBlocks, AbstractTextureLoader textureLoader,
                        ResourcePalette<PackedMaterial> materialPalette,
                        ResourcePalette<PackedAabbModel> aabbModels,
                        ResourcePalette<PackedQuadModel> quadModels) {
@@ -63,7 +66,14 @@ public class PackedBlock implements Packer {
         int exit = 0;
         int boundary = 0;
 
-        if (block instanceof Water) {
+        SpecialBlockModel specialModel = SpecialBlockModel.of(block);
+        if (hideUnknownBlocks && block instanceof UnknownBlock) {
+            modelType = 0;
+            modelPointer = 0;
+        } else if (specialModel != null) {
+            modelType = 7;
+            modelPointer = quadModels.put(new PackedQuadModel(specialModel, textureLoader, materialPalette));
+        } else if (block instanceof Water) {
             modelType = 5;
             modelPointer = ((Water) block).data;
             enter = materialPalette.put(PackedMaterial.water(block, false, false));
@@ -143,7 +153,10 @@ public class PackedBlock implements Packer {
     }
 
     public static void preloadTextures(Block block, AbstractTextureLoader textureLoader) {
-        if (block instanceof AbstractModelBlock) {
+        SpecialBlockModel specialModel = SpecialBlockModel.of(block);
+        if (specialModel != null) {
+            specialModel.preloadTextures(textureLoader);
+        } else if (block instanceof AbstractModelBlock) {
             AbstractModelBlock b = (AbstractModelBlock) block;
             Stream<Texture> textures;
             if (b.getModel() instanceof AABBModel) {
@@ -173,6 +186,7 @@ public class PackedBlock implements Packer {
      *    4 - Light block
      *    5 - Water
      *    6 - Lava that is not a full block
+     *    7 - Quad model with quads that follow special rules (SpecialBlockModel)
      * 1: A pointer to the model object in its respective palette. For water this is the data of the block.
      * 2: The medium class
      * 3: The medium flags (see the MEDIUM_* constants)

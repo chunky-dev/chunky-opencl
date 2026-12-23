@@ -44,7 +44,7 @@ public class SignTextureExporter implements TextureExporter {
 
 
     /** Linear to non-linear color space with rounding, the inverse of Chunky's lookup table. */
-    private static byte toSrgbByte(float linear) {
+    static byte toSrgbByte(float linear) {
         double value = Math.pow(Math.max(0, linear), 1 / 2.2f);
         return (byte) Math.round(Math.min(1.0, value) * 255);
     }

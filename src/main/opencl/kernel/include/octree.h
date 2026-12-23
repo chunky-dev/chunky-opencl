@@ -116,16 +116,19 @@ bool Octree_octreeIntersect(Octree self, image2d_array_t atlas, BlockPalette pal
         bool singleBlock = false;
 
         if (type == BLOCK_TYPE_AABB_MODEL || type == BLOCK_TYPE_QUAD_MODEL || type == BLOCK_TYPE_LIGHT ||
-                type == BLOCK_TYPE_WATER || type == BLOCK_TYPE_LAVA) {
+                type == BLOCK_TYPE_WATER || type == BLOCK_TYPE_LAVA || type == BLOCK_TYPE_SPECIAL_MODEL) {
             singleBlock = true;
-            // Blocks with a model are intersected locally.
+            // Blocks with a model are intersected locally. A ray that is inside of the block continues from where it is,
+            // or it would find the same face again and again.
+            float start = data == prevBlock ? distMarch : 0.0f;
             IntersectionRecord modelRecord = *record;
+            modelRecord.distance -= start;
+            modelRecord.prevBlock = prevBlock;
             MaterialSample modelSample = *sample;
-            if (BlockPalette_intersectModel(palette, atlas, materialPalette, data, bp, ray, &modelRecord, &modelSample)) {
+            if (BlockPalette_intersectModel(palette, atlas, materialPalette, data, bp, ray, start, &modelRecord, &modelSample)) {
                 if (data != prevBlock) {
                     *record = modelRecord;
                     *sample = modelSample;
-                    record->prevBlock = prevBlock;
                     record->block = data;
                     return true;
                 }
@@ -133,7 +136,7 @@ bool Octree_octreeIntersect(Octree self, image2d_array_t atlas, BlockPalette pal
                 // it would have hit the block and keeps considering it to be inside of the block.
                 curBlock = data;
                 curClass = BlockPalette_mediumClass(palette, data);
-                distMarch = fmax(distMarch, modelRecord.distance) + OFFSET;
+                distMarch = start + fmax(modelRecord.distance, 0.0f) + OFFSET;
                 continue;
             }
             // The ray left the block. Chunky considers the ray to be in air.

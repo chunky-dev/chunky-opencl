@@ -2,6 +2,7 @@ package dev.thatredox.chunkynative.common.export.primitives;
 
 import dev.thatredox.chunkynative.common.export.texture.AbstractTextureLoader;
 import dev.thatredox.chunkynative.common.export.Packer;
+import dev.thatredox.chunkynative.util.Reflection;
 
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import se.llbit.chunky.PersistentSettings;
@@ -9,7 +10,11 @@ import se.llbit.chunky.model.Tint;
 import se.llbit.chunky.resources.Texture;
 import se.llbit.chunky.block.minecraft.Air;
 import se.llbit.chunky.world.Material;
+import se.llbit.chunky.world.material.BeaconBeamMaterial;
+import se.llbit.chunky.world.material.DyedTextureMaterial;
+import se.llbit.chunky.world.material.LilyPadMaterial;
 import se.llbit.log.Log;
+import se.llbit.math.ColorUtil;
 import se.llbit.math.Vector4;
 
 import java.util.Objects;
@@ -31,6 +36,8 @@ public class PackedMaterial implements Packer {
      * for those, so they are black (with the opacity of water).
      */
     public static final int FLAG_WATER_BOUNDARY = 1 << 7;
+    /** The surface of water in a cauldron. It has the color of the surface behind it. */
+    public static final int FLAG_KEEP_COLOR = 1 << 8;
 
     // Tint types. Must be kept in sync with material.h.
     public static final int TINT_NONE = 0;
@@ -87,6 +94,14 @@ public class PackedMaterial implements Packer {
      */
     public PackedMaterial opaque() {
         return new PackedMaterial(flags | FLAG_OPAQUE, tintType, colorTexture, emittance, specular, metalness,
+                roughness, ior, tintColor);
+    }
+
+    /**
+     * A copy of this material (which has to be water) that has the color of the surface behind it.
+     */
+    public PackedMaterial keepColor() {
+        return new PackedMaterial(flags | FLAG_KEEP_COLOR, tintType, colorTexture, emittance, specular, metalness,
                 roughness, ior, tintColor);
     }
 
@@ -151,6 +166,11 @@ public class PackedMaterial implements Packer {
                     break;
             }
         }
+        float[] materialColor = colorOf(material);
+        if (type == TINT_NONE && materialColor != null) {
+            type = TINT_CONSTANT;
+            System.arraycopy(materialColor, 0, tintColor, 0, 3);
+        }
         this.tintType = type;
 
         this.colorTexture = hasColorTexture ? texMap.get(texture).get() : texture.getAvgColor();
@@ -159,6 +179,33 @@ public class PackedMaterial implements Packer {
         this.metalness = material.metalness;
         this.roughness = material.roughness;
         this.ior = material.ior;
+    }
+
+    /**
+     * Some materials of entities multiply the color of their texture with a color of their own.
+     *
+     * @return The color in linear color space, or null if the material only has a texture.
+     */
+    private static float[] colorOf(Material material) {
+        int rgb;
+        if (material instanceof DyedTextureMaterial) {
+            rgb = ((DyedTextureMaterial) material).getColorInt();
+        } else if (material instanceof BeaconBeamMaterial) {
+            rgb = ((BeaconBeamMaterial) material).getColorInt();
+        } else if (material instanceof LilyPadMaterial) {
+            try {
+                return Reflection.getStaticFieldValue(LilyPadMaterial.class, "lilyPadColor", float[].class);
+            } catch (RuntimeException e) {
+                Log.warn("Could not get the color of lily pads. Is this a different version of Chunky?", e);
+                return null;
+            }
+        } else {
+            return null;
+        }
+        float[] color = new float[3];
+        ColorUtil.getRGBComponents(rgb, color);
+        ColorUtil.toLinear(color);
+        return color;
     }
 
     /**

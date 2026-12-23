@@ -6,6 +6,8 @@ import dev.thatredox.chunkynative.common.export.ResourcePalette;
 import dev.thatredox.chunkynative.common.export.primitives.PackedMaterial;
 import dev.thatredox.chunkynative.common.export.primitives.PackedQuad;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
+import se.llbit.chunky.block.minecraft.FireflyBush;
+import se.llbit.chunky.block.minecraft.OpenEyeblossom;
 import se.llbit.chunky.model.AnimatedQuadModel;
 import se.llbit.chunky.model.QuadModel;
 import se.llbit.chunky.model.Tint;
@@ -32,8 +34,25 @@ public class PackedQuadModel implements Packer {
             int animationFlags = animationFlags(model, tex);
             tex = exportedTexture(model, tex);
 
-            quads[i] = new PackedQuad(quad, tex, tint, material, texturePalette, materialPalette, animationFlags);
+            quads[i] = new PackedQuad(quad, tex, tint, materialOf(tex, material), texturePalette, materialPalette, animationFlags);
         }
+    }
+
+    public PackedQuadModel(SpecialBlockModel model, AbstractTextureLoader texturePalette,
+                           ResourcePalette<PackedMaterial> materialPalette) {
+        quads = model.pack(texturePalette, materialPalette);
+    }
+
+    /**
+     * The glowing parts of some plants have a material of their own (EmissiveSpriteModel and the flower pot).
+     */
+    private static Material materialOf(Texture texture, Material block) {
+        if (texture == OpenEyeblossom.emissiveMaterial.texture) {
+            return OpenEyeblossom.emissiveMaterial;
+        } else if (texture == FireflyBush.emissiveMaterial.texture) {
+            return FireflyBush.emissiveMaterial;
+        }
+        return block;
     }
 
     /**

@@ -107,9 +107,8 @@ int3 int3_advance(int3 cell, int axis, int value, float3 direction) {
     return cell;
 }
 
-// Test for an intersection and calculate the normal and UV.
-// Returns NaN if there was no intersection. Returns the distance if
-// there was an intersection.
+// Test for an intersection and calculate the normal and UV. The texture is on the faces like Chunky's TexturedBlockModel
+// has it on a full block. Returns false if there is no intersection that is closer than the one in `record`.
 bool AABB_full_intersect(AABB self, Ray ray, IntersectionRecord* record) {
     float3 minVals = (float3) (self.xmin, self.ymin, self.zmin);
     float3 maxVals = (float3) (self.xmax, self.ymax, self.zmax);
@@ -137,27 +136,27 @@ bool AABB_full_intersect(AABB self, Ray ray, IntersectionRecord* record) {
     float3 o = ray.origin + tmin * ray.direction;
     float3 d = 1 / (maxVals - minVals);
     if (t1s.x == tmin) {
-        record->texCoord = (float2) (1 - (o.z - self.zmin) * d.z, (o.y - self.ymin) * d.y);
+        record->texCoord = (float2) ((o.z - self.zmin) * d.z, (o.y - self.ymin) * d.y);
         record->normal = (float3) (-1, 0, 0);
     }
     if (t2s.x == tmin) {
-        record->texCoord = (float2) ((o.z - self.zmin) * d.z, (o.y - self.ymin) * d.y);
+        record->texCoord = (float2) (1 - (o.z - self.zmin) * d.z, (o.y - self.ymin) * d.y);
         record->normal = (float3) (1, 0, 0);
     }
     if (t1s.y == tmin) {
-        record->texCoord = (float2) ((o.x - self.xmin) * d.x, 1 - (o.z - self.zmin) * d.z);
+        record->texCoord = (float2) ((o.x - self.xmin) * d.x, (o.z - self.zmin) * d.z);
         record->normal = (float3) (0, -1, 0);
     }
     if (t2s.y == tmin) {
-        record->texCoord = (float2) ((o.x - self.xmin) * d.x, (o.z - self.zmin) * d.z);
+        record->texCoord = (float2) ((o.x - self.xmin) * d.x, 1 - (o.z - self.zmin) * d.z);
         record->normal = (float3) (0, 1, 0);
     }
     if (t1s.z == tmin) {
-        record->texCoord = (float2) ((o.x - self.xmin) * d.x, (o.y - self.ymin) * d.y);
+        record->texCoord = (float2) (1 - (o.x - self.xmin) * d.x, (o.y - self.ymin) * d.y);
         record->normal = (float3) (0, 0, -1);
     }
     if (t2s.z == tmin) {
-        record->texCoord = (float2) (1 - (o.x - self.xmin) * d.x, (o.y - self.ymin) * d.y);
+        record->texCoord = (float2) ((o.x - self.xmin) * d.x, (o.y - self.ymin) * d.y);
         record->normal = (float3) (0, 0, 1);
     }
 
@@ -370,6 +369,10 @@ Quad Quad_new(__global const int* quadModels, int index) {
 #define QUAD_DOUBLE_SIDED 1
 #define QUAD_ANIMATED 2
 #define QUAD_ANIMATION_POSITIONAL 4
+#define QUAD_SHOW_TRANSPARENT 8
+#define QUAD_GLOW 16
+#define QUAD_CORE 32
+#define QUAD_CONTENT 64
 
 // Chunky's AnimatedQuadModel: the texture is a vertical strip of frames. Select the frame that is shown at the given
 // time (and, for positional animations like fire, at the given block) and return the coordinates in the whole strip.
@@ -390,15 +393,16 @@ float2 Quad_animatedTexCoord(int flags, float2 texCoord, int3 blockPosition, flo
     return texCoord;
 }
 
-// Intersect a quad of a block model. The ray is relative to the block, whose cell is [0, 1]^3.
-bool Quad_intersect(Quad self, image2d_array_t atlas, MaterialPalette materialPalette, Ray ray, int3 blockPosition, float animationTime, IntersectionRecord* record, MaterialSample* sample) {
+// Find where a ray hits a quad of a block model. The ray is relative to the block, whose cell is [0, 1]^3. This does not
+// look at the texture: the quad can be transparent there. Returns false if there is no hit closer than `maxDistance`.
+bool Quad_hit(Quad self, Ray ray, int3 blockPosition, float animationTime, float maxDistance, float* distance, float3* normal, float2* texCoord) {
     float3 n = normalize(cross(self.xv, self.yv));
     bool doubleSided = self.flags & QUAD_DOUBLE_SIDED;
     
     float denom = dot(ray.direction, n);
     if (denom < -EPS || (doubleSided && denom > EPS)) {
         float t = -(dot(ray.origin, n) - dot(n, self.origin)) / denom;
-        if (t > -EPS && t < record->distance) {
+        if (t > -EPS && t < maxDistance) {
             float3 hitPoint = ray.origin + ray.direction*t;
             // Like Chunky's QuadModel, only draw what is inside of the block's cell. This has to be checked for every quad:
             // a quad outside of the cell must not hide one that is inside. The tolerance covers the rounding error of
@@ -414,24 +418,38 @@ bool Quad_intersect(Quad self, image2d_array_t atlas, MaterialPalette materialPa
             float v = dot(pt, self.yv) / dot(self.yv, self.yv);
 
             if (u >= 0 && u <= 1 && v >= 0 && v <= 1) {
-                float2 texCoord = (float2) (self.uv.x + (u * self.uv.y), self.uv.z + (v * self.uv.w));
+                *texCoord = (float2) (self.uv.x + (u * self.uv.y), self.uv.z + (v * self.uv.w));
                 if (self.flags & QUAD_ANIMATED) {
-                    texCoord = Quad_animatedTexCoord(self.flags, texCoord, blockPosition, animationTime);
+                    *texCoord = Quad_animatedTexCoord(self.flags, *texCoord, blockPosition, animationTime);
                 }
-                Material material = Material_get(materialPalette, self.material);
-                if (Material_sample(material, atlas, texCoord, sample)) {
-                    record->texCoord = texCoord;
-                    // Double sided quads can be hit from behind. Like Chunky, orient the normal towards the ray.
-                    record->normal = denom > 0 ? -n : n;
-                    record->distance = t;
-                    record->material = self.material;
-                    return true;
-                }
+                // Double sided quads can be hit from behind. Like Chunky, orient the normal towards the ray.
+                *normal = denom > 0 ? -n : n;
+                *distance = t;
+                return true;
             }
         }
     }
 
     return false;
+}
+
+// Intersect a quad of a block model. The ray is relative to the block, whose cell is [0, 1]^3.
+bool Quad_intersect(Quad self, image2d_array_t atlas, MaterialPalette materialPalette, Ray ray, int3 blockPosition, float animationTime, IntersectionRecord* record, MaterialSample* sample) {
+    float distance;
+    float3 normal;
+    float2 texCoord;
+    if (!Quad_hit(self, ray, blockPosition, animationTime, record->distance, &distance, &normal, &texCoord)) {
+        return false;
+    }
+    Material material = Material_get(materialPalette, self.material);
+    if (!Material_sample(material, atlas, texCoord, sample)) {
+        return false;
+    }
+    record->texCoord = texCoord;
+    record->normal = normal;
+    record->distance = distance;
+    record->material = self.material;
+    return true;
 }
 
 #define TRIANGLE_SIZE 20

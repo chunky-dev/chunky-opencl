@@ -18,6 +18,16 @@ public class PackedQuad implements Packer {
     public static final int FLAG_ANIMATED = 2;
     public static final int FLAG_ANIMATION_POSITIONAL = 4;
 
+    // Flags of the quads of special models (SpecialBlockModel).
+    /** The transparent parts of the texture count as hit. */
+    public static final int FLAG_SHOW_TRANSPARENT = 8;
+    /** The glow around a redstone torch. */
+    public static final int FLAG_GLOW = 16;
+    /** The core of a block. It is visible through the quads without this flag. */
+    public static final int FLAG_CORE = 32;
+    /** What is in the block. Rays that are reflected by it are considered to be inside of the block. */
+    public static final int FLAG_CONTENT = 64;
+
     public PackedQuad(Quad quad, Texture texture, Tint tint, Material material,
                       AbstractTextureLoader texturePalette,
                       ResourcePalette<PackedMaterial> materialPalette) {
@@ -31,6 +41,13 @@ public class PackedQuad implements Packer {
                       AbstractTextureLoader texturePalette,
                       ResourcePalette<PackedMaterial> materialPalette,
                       int animationFlags) {
+        this(quad, new PackedMaterial(texture, tint, material, texturePalette), materialPalette, animationFlags);
+    }
+
+    /**
+     * @param quadFlags The flags of the quad, except for {@link #FLAG_DOUBLE_SIDED}.
+     */
+    public PackedQuad(Quad quad, PackedMaterial material, ResourcePalette<PackedMaterial> materialPalette, int quadFlags) {
         this.vectors[0] = (float) quad.o.x;
         this.vectors[1] = (float) quad.o.y;
         this.vectors[2] = (float) quad.o.z;
@@ -44,8 +61,8 @@ public class PackedQuad implements Packer {
         this.vectors[10] = (float) quad.uv.y;
         this.vectors[11] = (float) quad.uv.z;
         this.vectors[12] = (float) quad.uv.w;
-        this.material = materialPalette.put(new PackedMaterial(texture, tint, material, texturePalette));
-        int flags = animationFlags;
+        this.material = materialPalette.put(material);
+        int flags = quadFlags;
         if (quad.doubleSided) {
             flags |= FLAG_DOUBLE_SIDED;
         }
@@ -80,7 +97,7 @@ public class PackedQuad implements Packer {
      * 11: UV Z
      * 12: UV W
      * 13: Material reference
-     * 14: Flags bitfield. 1 if doublesided, see animationFlags for the animation bits.
+     * 14: Flags bitfield, see the FLAG_* constants. See animationFlags for the animation bits.
      */
     @Override
     public IntArrayList pack() {
