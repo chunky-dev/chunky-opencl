@@ -4,7 +4,7 @@ This is a plugin for [Chunky](https://github.com/chunky-dev/chunky) which harnes
 
 #### The renderer aims to produce the same image as Chunky's CPU path tracer (see [Feature coverage](#feature-coverage)). It is still under development, so results may change between versions.
 
-> ### This version (0.4.0) was built by Claude Code
+> ### This version (0.4.1) was built by Claude Code
 > This is a fork of [chunky-dev/chunky-opencl](https://github.com/chunky-dev/chunky-opencl), which was written by
 > [ThatRedox](https://github.com/ThatRedox) and contributors. It is not affiliated with or endorsed by the original
 > project.
@@ -19,7 +19,7 @@ This is a plugin for [Chunky](https://github.com/chunky-dev/chunky) which harnes
 
 ## Parity target
 
-Version 0.4.0 aims to match the CPU renderer of **Chunky master, commit
+This version aims to match the CPU renderer of **Chunky master, commit
 [`5acb6c2a`](https://github.com/chunky-dev/chunky/commit/5acb6c2ac915afd93582e4348f5667de0e2d256c)** (2026-11-21,
 `git describe`: `2.4.1-495-g5acb6c2a`, built as `2.5.0-SNAPSHOT`). The plugin was built and tested against exactly that
 build of Chunky. It uses Chunky's internal classes (scene loading, post-processing filters, the preview renderer), so
@@ -32,7 +32,7 @@ changes, the plugin has to be compared with it again.
 Download the jar of the [latest release](https://github.com/ads103/chunky-opencl-parity/releases) (it is marked as a
 pre-release), or build the plugin yourself (see [Development](#development)). In the Chunky Launcher, expand
 `Advanced Settings` and click on `Manage plugins`. In the `Plugin Manager` window click on `Add` and select the jar
-(`chunky-opencl-0.4.0.jar` from the release, or `build/libs/chunky-opencl.jar` if you built it). Click on `Save` and
+(`chunky-opencl-0.4.1.jar` from the release, or `build/libs/chunky-opencl.jar` if you built it). Click on `Save` and
 start Chunky as usual.
 
 ![image](https://user-images.githubusercontent.com/42661490/116319916-28ef2580-a76c-11eb-9f93-86d444a349fd.png)
@@ -126,11 +126,11 @@ of this repository.
 
 * Not compatible with the Denoising Plugin.
 * Works with [Mod Blocks](https://github.com/ads103/chunky-mod-blocks), which renders the blocks of Minecraft mods. This needs
-  a build from after release 0.4.0 (see below).
+  release 0.4.1 or newer.
 
-## Changes since 0.4.0
+## Changes
 
-These are on the `parity-work` branch and not in the 0.4.0 release jar.
+### 0.4.1
 
 * The parts of a quad model that are outside of the block's cell are no longer drawn, like in Chunky's CPU renderer
   (`QuadModel`). This mostly matters for blocks of mods, whose models often reach a little into the next cell.
